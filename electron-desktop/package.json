@@ -8,8 +8,8 @@
   "scripts": {
     "start": "electron .",
     "pack": "electron-packager . \"Nonsense Chat\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=public/icon.ico --ignore=\"^/(dist|\\.git|.*\\.apk|.*\\.zip|native/.*\\.cpp)\"",
-    "dist": "electron-builder --win nsis -c.publish=never",
-    "dist:portable": "electron-builder --win portable -c.publish=never"
+    "dist": "electron-builder --win nsis --publish never",
+    "dist:portable": "electron-builder --win portable --publish never"
   },
   "build": {
     "appId": "com.nonsensechat.desktop",
@@ -25,14 +25,20 @@
       "updater.js",
       "public/**/*",
       "server/**/*",
-      "native/nc_win32.exe",
-      "sidecar/nc_engine.py",
       "!public/*.apk",
-      "!public/*.zip"
+      "!public/*.zip",
+      "!public/*.exe",
+      "!**/.claude/**"
     ],
-    "asarUnpack": [
-      "native/**",
-      "sidecar/**"
+    "extraResources": [
+      {
+        "from": "native/nc_win32.exe",
+        "to": "native/nc_win32.exe"
+      },
+      {
+        "from": "sidecar/nc_engine.py",
+        "to": "sidecar/nc_engine.py"
+      }
     ],
     "win": {
       "target": [
