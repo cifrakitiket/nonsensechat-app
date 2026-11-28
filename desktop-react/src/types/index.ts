@@ -84,6 +84,9 @@ export interface MessageItem {
   text?: string;
   caption?: string;
   photoUrl?: string;
+  photoThumb?: string;
+  photoWidth?: number;
+  photoHeight?: number;
   fileUrl?: string;
   fileName?: string;
   fileSize?: number;
@@ -253,6 +256,15 @@ export interface NativeDesktopStatus {
   screenProtectionEnabled?: boolean;
   systemDndBusy?: boolean;
   autoDndOnFullscreen?: boolean;
+}
+
+export interface OptimizeImageResult {
+  dataUrl: string;
+  thumbDataUrl?: string;
+  width?: number;
+  height?: number;
+  origWidth?: number;
+  origHeight?: number;
 }
 
 export interface DesktopUpdateState {

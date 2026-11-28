@@ -32,6 +32,7 @@ interface ChatListPaneProps {
   onOpenUserProfile: (user: UserProfile) => void;
   externalCreateStory?: boolean;
   onCloseExternalCreateStory?: () => void;
+  fullWidth?: boolean;
 }
 
 export const ChatListPane: React.FC<ChatListPaneProps> = ({
@@ -41,6 +42,7 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
   onOpenUserProfile,
   externalCreateStory = false,
   onCloseExternalCreateStory,
+  fullWidth = false,
 }) => {
   const {
     me,
@@ -70,7 +72,10 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
     showToast,
   } = useApp();
 
-  const [paneWidth, setPaneWidth] = useState(300);
+  const [paneWidth, setPaneWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('nc_chat_pane_width') || 0);
+    return saved >= 260 && saved <= 480 ? saved : 300;
+  });
   const [search, setSearch] = useState('');
   const [vaultUnlocked, setVaultUnlocked] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ chat: ChatItem; x: number; y: number } | null>(null);
@@ -82,12 +87,15 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
     draggingRef.current = true;
     const startX = e.clientX;
     const startW = paneWidth;
+    let latestW = startW;
     const onMove = (mv: MouseEvent) => {
       if (!draggingRef.current) return;
-      setPaneWidth(Math.max(245, Math.min(430, startW + (mv.clientX - startX))));
+      latestW = Math.max(260, Math.min(480, startW + (mv.clientX - startX)));
+      setPaneWidth(latestW);
     };
     const onUp = () => {
       draggingRef.current = false;
+      localStorage.setItem('nc_chat_pane_width', String(latestW));
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -189,11 +197,12 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
   return (
     <div
       style={{
-        width: paneWidth,
-        minWidth: 245,
-        maxWidth: 430,
+        width: fullWidth ? '100%' : paneWidth,
+        flex: fullWidth ? 1 : undefined,
+        minWidth: fullWidth ? 0 : 260,
+        maxWidth: fullWidth ? 'none' : 480,
         background: appTheme.glass,
-        borderRight: `1px solid ${appTheme.border}`,
+        borderRight: fullWidth ? 'none' : `1px solid ${appTheme.border}`,
         display: 'flex',
         flexDirection: 'column',
         position: 'relative',

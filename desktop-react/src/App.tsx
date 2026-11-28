@@ -21,13 +21,14 @@ import { CustomFolder, FolderFilterKey, MessageItem, UserProfile } from '@/types
 import { desktopBridge } from '@/services/desktopBridge';
 
 const DesktopShell: React.FC = () => {
-  const { authUser, loadingAuth, appTheme, chats, activeChatId, usersMap, me, toastState, dialogState, dismissDialog } = useApp();
+  const { authUser, loadingAuth, appTheme, chats, archivedChatIds, customFolders, activeChatId, setActiveChatId, usersMap, me, toastState, dialogState, dismissDialog } = useApp();
 
   const [activeFolder, setActiveFolder] = useState<FolderFilterKey>('all');
   const [activeNavSection, setActiveNavSection] = useState<'chats' | 'calls'>('chats');
   const [rightDrawerMode, setRightDrawerMode] = useState<RightDrawerMode>(null);
   const [commentPost, setCommentPost] = useState<MessageItem | null>(null);
   const [activeMessages, setActiveMessages] = useState<MessageItem[]>([]);
+  const [winWidth, setWinWidth] = useState<number>(() => (typeof window !== 'undefined' ? window.innerWidth : 1320));
 
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [showNewChat, setShowNewChat] = useState(false);
@@ -38,6 +39,16 @@ const DesktopShell: React.FC = () => {
   const [folderModal, setFolderModal] = useState<{ open: boolean; edit?: CustomFolder | null }>({ open: false, edit: null });
   const [lightboxUrl, setLightboxUrl] = useState('');
 
+  // Adaptive 3-column breakpoints matching tdesktop window.style & window_adaptive.cpp
+  const isOneColumn = winWidth < 740;
+  const isThreeColumn = winWidth >= 1060;
+
+  useEffect(() => {
+    const onResize = () => setWinWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   useEffect(() => {
     const offShortcut = desktopBridge.onShortcut((ev) => {
       if (ev.action === 'global-search') setShowGlobalSearch(true);
@@ -46,9 +57,30 @@ const DesktopShell: React.FC = () => {
       if (e.ctrlKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setShowGlobalSearch((v) => !v);
+      } else if (e.ctrlKey && e.key === 'Tab') {
+        e.preventDefault();
+        const folderKeys: FolderFilterKey[] = ['all', 'dm', 'group', 'channel', ...customFolders.map((f) => f.id)];
+        const curIdx = folderKeys.indexOf(activeFolder);
+        const dir = e.shiftKey ? -1 : 1;
+        const nextIdx = (curIdx + dir + folderKeys.length) % folderKeys.length;
+        setActiveNavSection('chats');
+        setActiveFolder(folderKeys[nextIdx]);
+      } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        e.preventDefault();
+        const visibleChats = chats.filter((c) => !archivedChatIds.includes(c.id));
+        if (visibleChats.length === 0) return;
+        const curIdx = visibleChats.findIndex((c) => c.id === activeChatId);
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const nextIdx = curIdx === -1 ? 0 : (curIdx + delta + visibleChats.length) % visibleChats.length;
+        setActiveChatId(visibleChats[nextIdx].id);
       } else if (e.key === 'Escape') {
-        setShowGlobalSearch(false);
-        setLightboxUrl('');
+        if (lightboxUrl) setLightboxUrl('');
+        else if (showGlobalSearch) setShowGlobalSearch(false);
+        else if (settingsTab) setSettingsTab(null);
+        else if (showNewChat) setShowNewChat(false);
+        else if (showStore) setShowStore(false);
+        else if (rightDrawerMode) setRightDrawerMode(null);
+        else if (isOneColumn && activeChatId) setActiveChatId(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -56,7 +88,7 @@ const DesktopShell: React.FC = () => {
       offShortcut();
       window.removeEventListener('keydown', onKey);
     };
-  }, []);
+  }, [chats, archivedChatIds, customFolders, activeFolder, activeChatId, lightboxUrl, showGlobalSearch, settingsTab, showNewChat, showStore, rightDrawerMode, isOneColumn]);
 
   const activeChat = chats.find((c) => c.id === activeChatId) || null;
   const activePartnerUid =
@@ -101,27 +133,34 @@ const DesktopShell: React.FC = () => {
             <CallsHistoryPane />
           ) : (
             <>
-              <ChatListPane
-                activeFolder={activeFolder}
-                onSelectFolder={setActiveFolder}
-                onOpenNewChatModal={() => setShowNewChat(true)}
-                onOpenUserProfile={(u) => setProfileTarget(u)}
-                externalCreateStory={showCreateStory}
-                onCloseExternalCreateStory={() => setShowCreateStory(false)}
-              />
+              {(!isOneColumn || !activeChatId) && (
+                <ChatListPane
+                  activeFolder={activeFolder}
+                  onSelectFolder={setActiveFolder}
+                  onOpenNewChatModal={() => setShowNewChat(true)}
+                  onOpenUserProfile={(u) => setProfileTarget(u)}
+                  externalCreateStory={showCreateStory}
+                  onCloseExternalCreateStory={() => setShowCreateStory(false)}
+                  fullWidth={isOneColumn}
+                />
+              )}
 
-              <ChatWorkspace
-                chat={activeChat}
-                onOpenUserProfile={(u) => setProfileTarget(u)}
-                rightDrawerMode={rightDrawerMode}
-                onChangeRightDrawer={(mode, post) => {
-                  setRightDrawerMode(mode);
-                  if (post !== undefined) setCommentPost(post);
-                }}
-                onOpenLightbox={setLightboxUrl}
-                onMessagesChange={setActiveMessages}
-                onOpenAiSettings={() => setSettingsTab('ai')}
-              />
+              {(!isOneColumn || !!activeChatId) && (
+                <ChatWorkspace
+                  chat={activeChat}
+                  onOpenUserProfile={(u) => setProfileTarget(u)}
+                  rightDrawerMode={rightDrawerMode}
+                  onChangeRightDrawer={(mode, post) => {
+                    setRightDrawerMode(mode);
+                    if (post !== undefined) setCommentPost(post);
+                  }}
+                  onOpenLightbox={setLightboxUrl}
+                  onMessagesChange={setActiveMessages}
+                  onOpenAiSettings={() => setSettingsTab('ai')}
+                  showBackButton={isOneColumn && !!activeChatId}
+                  onBack={() => setActiveChatId(null)}
+                />
+              )}
 
               <RightInfoDrawer
                 mode={rightDrawerMode}
@@ -132,6 +171,7 @@ const DesktopShell: React.FC = () => {
                 onClose={() => setRightDrawerMode(null)}
                 onOpenLightbox={setLightboxUrl}
                 onOpenUserProfile={(u) => setProfileTarget(u)}
+                overlay={!isThreeColumn}
               />
             </>
           )}

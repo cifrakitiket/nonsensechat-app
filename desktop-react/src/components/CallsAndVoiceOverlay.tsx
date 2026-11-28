@@ -22,10 +22,17 @@ export const WebRTCCallOverlay: React.FC = () => {
   const [camOff, setCamOff] = useState(false);
   const [sharingScreen, setSharingScreen] = useState(false);
   const [screenPickerList, setScreenPickerList] = useState<DesktopScreenSource[] | null>(null);
+  const [shareAudio, setShareAudio] = useState(true);
   const [durationSec, setDurationSec] = useState(0);
   const [minimized, setMinimized] = useState(false);
+  const [pipPos, setPipPos] = useState({ x: Math.max(20, window.innerWidth - 310), y: 48 });
+  const [signalBars, setSignalBars] = useState<number>(4);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [localSpeaking, setLocalSpeaking] = useState(false);
+  const [remoteSpeaking, setRemoteSpeaking] = useState(false);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const pipDragRef = useRef<{ dx: number; dy: number } | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -81,6 +88,82 @@ export const WebRTCCallOverlay: React.FC = () => {
     }
     return () => { if (timerRef.current) clearInterval(timerRef.current); };
   }, [callState]);
+
+  // SignalBars + VAD speaking ring monitor (adapted from tdesktop calls_signal_bars & calls_top_bar)
+  useEffect(() => {
+    if (callState !== 'connected') {
+      setSignalBars(4);
+      setReconnecting(false);
+      setLocalSpeaking(false);
+      setRemoteSpeaking(false);
+      return;
+    }
+
+    const statsIv = setInterval(async () => {
+      const pc = pcRef.current;
+      if (!pc) return;
+      try {
+        const stats = await pc.getStats();
+        let rtt = 0;
+        let lossPct = 0;
+        stats.forEach((r: any) => {
+          if (r.type === 'candidate-pair' && r.state === 'succeeded' && typeof r.currentRoundTripTime === 'number') {
+            rtt = r.currentRoundTripTime * 1000;
+          } else if (r.type === 'remote-inbound-rtp' && typeof r.roundTripTime === 'number') {
+            rtt = Math.max(rtt, r.roundTripTime * 1000);
+            if (typeof r.fractionLost === 'number') lossPct = Math.max(lossPct, r.fractionLost * 100);
+          }
+        });
+        const bars = rtt > 350 || lossPct > 6 ? 1 : rtt > 200 || lossPct > 3 ? 2 : rtt > 110 || lossPct > 1 ? 3 : 4;
+        setSignalBars(bars);
+      } catch {}
+    }, 2000);
+
+    let audioCtx: AudioContext | null = null;
+    let vadRaf: number | null = null;
+    try {
+      const AC = window.AudioContext || (window as any).webkitAudioContext;
+      if (AC) {
+        audioCtx = new AC();
+        const setupAnalyser = (stream: MediaStream | null) => {
+          if (!stream || stream.getAudioTracks().length === 0 || !audioCtx) return null;
+          const src = audioCtx.createMediaStreamSource(stream);
+          const an = audioCtx.createAnalyser();
+          an.fftSize = 256;
+          src.connect(an);
+          return an;
+        };
+        const locAn = setupAnalyser(localStreamRef.current);
+        const remAn = setupAnalyser(remoteStreamRef.current);
+        const locData = locAn ? new Uint8Array(new ArrayBuffer(locAn.frequencyBinCount)) : null;
+        const remData = remAn ? new Uint8Array(new ArrayBuffer(remAn.frequencyBinCount)) : null;
+
+        let lastSample = 0;
+        const pollVad = (t: number) => {
+          if (t - lastSample > 110) {
+            lastSample = t;
+            const avg = (an: AnalyserNode | null, buf: Uint8Array<ArrayBuffer> | null) => {
+              if (!an || !buf) return 0;
+              an.getByteFrequencyData(buf);
+              let sum = 0;
+              for (let i = 0; i < buf.length; i++) sum += buf[i];
+              return sum / buf.length;
+            };
+            setLocalSpeaking(!micMuted && avg(locAn, locData) > 16);
+            setRemoteSpeaking(avg(remAn, remData) > 16);
+          }
+          vadRaf = requestAnimationFrame(pollVad);
+        };
+        vadRaf = requestAnimationFrame(pollVad);
+      }
+    } catch {}
+
+    return () => {
+      clearInterval(statsIv);
+      if (vadRaf) cancelAnimationFrame(vadRaf);
+      if (audioCtx) audioCtx.close().catch(() => {});
+    };
+  }, [callState, micMuted]);
 
   const attachStreams = () => {
     if (localVideoRef.current && localStreamRef.current) localVideoRef.current.srcObject = localStreamRef.current;
@@ -154,8 +237,14 @@ export const WebRTCCallOverlay: React.FC = () => {
       }
     };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') setCallState('connected');
-      else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') cleanupCall(true);
+      if (pc.connectionState === 'connected') {
+        setCallState('connected');
+        setReconnecting(false);
+      } else if (pc.connectionState === 'disconnected') {
+        setReconnecting(true);
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        cleanupCall(true);
+      }
     };
     const endUnsub = onValue(ref(rtdb, `webrtc_calls/${cid}/ended`), (s) => {
       if (s.val() === true) cleanupCall(false);
@@ -260,14 +349,35 @@ export const WebRTCCallOverlay: React.FC = () => {
   const startScreenShareWithSource = async (sourceId: string) => {
     setScreenPickerList(null);
     try {
-      const scrStream = await (navigator.mediaDevices as any).getUserMedia({
-        audio: false,
-        video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId } },
-      });
+      let scrStream: MediaStream;
+      if (shareAudio) {
+        try {
+          scrStream = await (navigator.mediaDevices as any).getUserMedia({
+            audio: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId } },
+            video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId } },
+          });
+        } catch {
+          scrStream = await (navigator.mediaDevices as any).getUserMedia({
+            audio: false,
+            video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId } },
+          });
+        }
+      } else {
+        scrStream = await (navigator.mediaDevices as any).getUserMedia({
+          audio: false,
+          video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId } },
+        });
+      }
       const vTrack = scrStream.getVideoTracks()[0];
       const sender = pcRef.current?.getSenders().find((s) => s.track?.kind === 'video');
       if (sender && vTrack) await sender.replaceTrack(vTrack);
       else if (vTrack && pcRef.current && localStreamRef.current) pcRef.current.addTrack(vTrack, localStreamRef.current);
+
+      const aTrack = scrStream.getAudioTracks()[0];
+      if (aTrack && pcRef.current && localStreamRef.current) {
+        pcRef.current.addTrack(aTrack, localStreamRef.current);
+      }
+
       if (localVideoRef.current) localVideoRef.current.srcObject = scrStream;
       setSharingScreen(true);
       vTrack.onended = () => setSharingScreen(false);
@@ -276,31 +386,87 @@ export const WebRTCCallOverlay: React.FC = () => {
     }
   };
 
+  const renderSignalBars = () => (
+    <div title={`Качество сети: ${signalBars}/4`} style={{ display: 'inline-flex', alignItems: 'flex-end', gap: 2, height: 14 }}>
+      {[1, 2, 3, 4].map((b) => (
+        <span
+          key={b}
+          style={{
+            width: 3,
+            height: 4 + b * 2.5,
+            borderRadius: 1.5,
+            background: b <= signalBars ? (signalBars === 1 ? '#ef4444' : '#34d399') : 'rgba(255,255,255,0.22)',
+          }}
+        />
+      ))}
+    </div>
+  );
+
   if (callState === 'idle') return null;
 
   if (minimized) {
+    const showPipVideo = !!(peerInfo?.isVideo || sharingScreen);
     return (
       <div
-        onClick={() => setMinimized(false)}
+        onMouseDown={(e) => {
+          pipDragRef.current = { dx: e.clientX - pipPos.x, dy: e.clientY - pipPos.y };
+          const onMove = (mv: MouseEvent) => {
+            if (!pipDragRef.current) return;
+            setPipPos({
+              x: Math.max(8, Math.min(window.innerWidth - 270, mv.clientX - pipDragRef.current.dx)),
+              y: Math.max(34, Math.min(window.innerHeight - 160, mv.clientY - pipDragRef.current.dy)),
+            });
+          };
+          const onUp = () => {
+            pipDragRef.current = null;
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+          };
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', onUp);
+        }}
         style={{
-          position: 'fixed', top: 44, right: 20, zIndex: 1390,
+          position: 'fixed', left: pipPos.x, top: pipPos.y, zIndex: 1390, width: showPipVideo ? 260 : 'auto',
           background: appTheme.glassStrong, border: `1px solid ${appTheme.accent}`,
-          borderRadius: 999, padding: '6px 14px', display: 'flex', alignItems: 'center', gap: 10,
-          cursor: 'pointer', boxShadow: '0 10px 30px rgba(0,0,0,0.5)',
+          borderRadius: showPipVideo ? 14 : 999, padding: showPipVideo ? 8 : '6px 12px',
+          display: 'flex', flexDirection: showPipVideo ? 'column' : 'row', alignItems: 'center', gap: 8,
+          cursor: 'grab', boxShadow: '0 10px 30px rgba(0,0,0,0.55)', backdropFilter: 'blur(18px)',
         }}
       >
-        <FramedAvatar uri={peerInfo?.avatar} name={peerInfo?.nick || '?'} size={28} />
-        <span style={{ color: appTheme.text, fontSize: 12.5, fontWeight: 700 }}>{peerInfo?.nick}</span>
-        <span style={{ color: '#34d399', fontSize: 12, fontWeight: 700 }}>
-          {callState === 'connected' ? formatDuration(durationSec) : 'Вызов...'}
-        </span>
-        <button
-          type="button"
-          onClick={(e) => { e.stopPropagation(); cleanupCall(true); }}
-          style={{ border: 'none', background: '#ef4444', color: '#fff', borderRadius: '50%', width: 24, height: 24, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-        >
-          <PhoneOff size={12} />
-        </button>
+        {showPipVideo && (
+          <video ref={remoteVideoRef} autoPlay playsInline onDoubleClick={() => setMinimized(false)} style={{ width: '100%', height: 138, borderRadius: 10, objectFit: 'cover', background: '#000' }} />
+        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
+          <div className={remoteSpeaking ? 'tg-vad-ring' : undefined} style={{ borderRadius: '50%' }}>
+            <FramedAvatar uri={peerInfo?.avatar} name={peerInfo?.nick || '?'} size={28} />
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }} onClick={() => setMinimized(false)}>
+            <div style={{ color: appTheme.text, fontSize: 12.5, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', cursor: 'pointer' }}>{peerInfo?.nick}</div>
+            <div style={{ color: reconnecting ? '#fbbf24' : '#34d399', fontSize: 11, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 5 }}>
+              {renderSignalBars()}
+              <span>{reconnecting ? 'Переподкл...' : callState === 'connected' ? formatDuration(durationSec) : 'Вызов...'}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const next = !micMuted;
+              setMicMuted(next);
+              localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = !next; });
+            }}
+            style={{ border: 'none', background: micMuted ? '#ef4444' : 'rgba(255,255,255,0.1)', color: '#fff', borderRadius: '50%', width: 26, height: 26, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+          >
+            {micMuted ? <MicOff size={12} /> : <Mic size={12} />}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); cleanupCall(true); }}
+            style={{ border: 'none', background: '#ef4444', color: '#fff', borderRadius: '50%', width: 26, height: 26, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+          >
+            <PhoneOff size={12} />
+          </button>
+        </div>
       </div>
     );
   }
@@ -329,11 +495,22 @@ export const WebRTCCallOverlay: React.FC = () => {
           </div>
         )}
 
-        <FramedAvatar uri={peerInfo?.avatar} name={peerInfo?.nick || '?'} size={76} />
+        <div className={remoteSpeaking ? 'tg-vad-ring' : undefined} style={{ borderRadius: '50%', transition: 'box-shadow 0.15s' }}>
+          <FramedAvatar uri={peerInfo?.avatar} name={peerInfo?.nick || '?'} size={76} />
+        </div>
         <div style={{ textAlign: 'center' }}>
-          <div style={{ color: appTheme.text, fontSize: 20, fontWeight: 800 }}>{peerInfo?.nick || 'Собеседник'}</div>
-          <div style={{ color: appTheme.textSub, fontSize: 13, marginTop: 4 }}>
-            {callState === 'ringing_in' ? 'Входящий звонок...' : callState === 'calling_out' ? 'Вызов...' : formatDuration(durationSec)}
+          <div style={{ color: appTheme.text, fontSize: 20, fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <span>{peerInfo?.nick || 'Собеседник'}</span>
+            {callState === 'connected' && renderSignalBars()}
+          </div>
+          <div style={{ color: reconnecting ? '#fbbf24' : appTheme.textSub, fontSize: 13, marginTop: 4 }}>
+            {reconnecting
+              ? 'Переподключение...'
+              : callState === 'ringing_in'
+              ? 'Входящий звонок...'
+              : callState === 'calling_out'
+              ? 'Вызов...'
+              : `${formatDuration(durationSec)}${localSpeaking ? ' · Вы говорите' : ''}`}
           </div>
         </div>
 
@@ -391,18 +568,24 @@ export const WebRTCCallOverlay: React.FC = () => {
         )}
 
         {screenPickerList && (
-          <div style={{ width: '100%', maxHeight: 200, overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginTop: 6 }}>
-            {screenPickerList.map((s) => (
-              <button
-                type="button"
-                key={s.id}
-                onClick={() => startScreenShareWithSource(s.id)}
-                style={{ background: 'rgba(255,255,255,0.06)', border: `1px solid ${appTheme.border}`, borderRadius: 10, padding: 6, cursor: 'pointer', color: appTheme.text, fontSize: 10.5 }}
-              >
-                {s.thumbnail && <img src={s.thumbnail} alt="" style={{ width: '100%', height: 64, objectFit: 'cover', borderRadius: 6, marginBottom: 4 }} />}
-                <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</div>
-              </button>
-            ))}
+          <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: appTheme.text, fontSize: 12, cursor: 'pointer' }}>
+              <input type="checkbox" checked={shareAudio} onChange={(e) => setShareAudio(e.target.checked)} />
+              <span>Транслировать звук системы (экран)</span>
+            </label>
+            <div style={{ width: '100%', maxHeight: 200, overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+              {screenPickerList.map((s) => (
+                <button
+                  type="button"
+                  key={s.id}
+                  onClick={() => startScreenShareWithSource(s.id)}
+                  style={{ background: 'rgba(255,255,255,0.06)', border: `1px solid ${appTheme.border}`, borderRadius: 10, padding: 6, cursor: 'pointer', color: appTheme.text, fontSize: 10.5 }}
+                >
+                  {s.thumbnail && <img src={s.thumbnail} alt="" style={{ width: '100%', height: 64, objectFit: 'cover', borderRadius: 6, marginBottom: 4 }} />}
+                  <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</div>
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </div>

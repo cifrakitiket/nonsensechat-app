@@ -241,6 +241,8 @@ interface AppContextValue {
   downloadUpdate: () => Promise<void>;
   installUpdate: () => Promise<void>;
   setAutoDownloadUpdates: (enabled: boolean) => Promise<void>;
+  saveChatScroll: (chatId: string, scrollTop: number) => void;
+  getChatScroll: (chatId: string) => number | null;
 }
 
 const PREFS_STORAGE_KEY = 'nc_desktop_tg_prefs_v3';
@@ -375,12 +377,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const usersMapRef = useRef<Record<string, UserProfile>>({});
   const meRef = useRef<UserProfile | null>(null);
   const chatsRef = useRef<ChatItem[]>([]);
+  const pinCodeRef = useRef<string>(pinCode);
+  const chatScrollMapRef = useRef<Record<string, number>>({});
 
   useEffect(() => { mutedChatIdsRef.current = mutedChatIds; }, [mutedChatIds]);
   useEffect(() => { chatSoundTonesRef.current = chatSoundTones; }, [chatSoundTones]);
   useEffect(() => { usersMapRef.current = usersMap; }, [usersMap]);
   useEffect(() => { meRef.current = me; }, [me]);
   useEffect(() => { chatsRef.current = chats; }, [chats]);
+  useEffect(() => { pinCodeRef.current = pinCode; }, [pinCode]);
 
   // Persist prefs locally
   useEffect(() => {
@@ -463,9 +468,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     desktopBridge.setTheme(appThemeKey);
   }, [appThemeKey]);
 
-  // Sync Win32 Hardware Screen Protection (WDA_EXCLUDEFROMCAPTURE) when locked or user toggled privacy
+  // Sync Win32 Hardware Screen Protection (WDA_EXCLUDEFROMCAPTURE / WDA_MONITOR fallback) & lock state
   useEffect(() => {
     desktopBridge.setScreenProtection(screenProtection || isLockedByPin);
+    desktopBridge.setPinLocked(isLockedByPin);
   }, [screenProtection, isLockedByPin]);
 
   // Listen to C++17 AFK / DND / OpenChat desktop events
@@ -516,11 +522,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setUnreadMap((prev) => (prev[chatId] ? { ...prev, [chatId]: 0 } : prev));
       } catch {}
     });
+    const offSess = desktopBridge.onSessionChange((ev) => {
+      if (ev.locked && pinCodeRef.current) {
+        setIsLockedByPin(true);
+      }
+    });
+    const offPwr = desktopBridge.onPowerChange((ev) => {
+      if (ev.state === 'resume') {
+        if (authUser?.uid) {
+          update(ref(rtdb, `users/${authUser.uid}`), { online: true, lastSeen: Date.now() }).catch(() => {});
+        }
+        desktopBridge.checkForUpdates(true).catch(() => {});
+      }
+    });
     return () => {
       offIdle();
       offDnd();
       offOpen();
       offReply();
+      offSess();
+      offPwr();
     };
   }, [authUser?.uid]);
 
@@ -1542,6 +1563,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (st) setUpdateState(st);
   };
 
+  const saveChatScroll = (chatId: string, scrollTop: number) => {
+    if (chatId) chatScrollMapRef.current[chatId] = scrollTop;
+  };
+
+  const getChatScroll = (chatId: string): number | null => {
+    if (!chatId || chatScrollMapRef.current[chatId] === undefined) return null;
+    return chatScrollMapRef.current[chatId];
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -1575,6 +1605,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         creatorAddFriendDirect, removeMyPrefix,
         customToastEnabled, setCustomToastEnabled, toastPosition, setToastPosition, sendTestNotification,
         updateState, checkForUpdates, downloadUpdate, installUpdate, setAutoDownloadUpdates,
+        saveChatScroll, getChatScroll,
       }}
     >
       {children}

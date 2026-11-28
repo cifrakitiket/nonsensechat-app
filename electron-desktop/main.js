@@ -63,6 +63,10 @@ let autoDndOnFullscreen = true;
 let firstMinimizeShown = false;
 let currentTheme = 'dark';
 let screenProtectionEnabled = false;
+let pinLocked = false;
+let darkTaskbar = true;
+let currentUnreadCount = 0;
+let lastTrayKey = '';
 let autoUpdater = null;
 let refreshTrayMenu = null;
 let toastWindow = null;
@@ -285,7 +289,10 @@ function startMultiLanguageSidecars() {
   if (fs.existsSync(cppExe)) {
     cppNative = new JsonSidecarClient('CppWin32', cppExe, [], {
       onEvent: (ev) => {
-        if (ev.event === 'hotkey' && ev.action === 'toggle_window') {
+        if (ev.event === 'ready') {
+          if (typeof ev.darkTaskbar === 'boolean') darkTaskbar = ev.darkTaskbar;
+          updateTrayIconVisual();
+        } else if (ev.event === 'hotkey' && ev.action === 'toggle_window') {
           toggleMainWindowFromHotkey();
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('global-hotkey', ev);
@@ -299,6 +306,21 @@ function startMultiLanguageSidecars() {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('dnd-changed', ev);
           }
+        } else if (ev.event === 'session') {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('os-session-change', ev);
+          }
+        } else if (ev.event === 'power') {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('os-power-change', ev);
+          }
+          if (ev.state === 'resume') {
+            syncCppWindowChrome();
+            autoUpdater?.checkForUpdates(true).catch(() => {});
+          }
+        } else if (ev.event === 'taskbar_theme') {
+          darkTaskbar = Boolean(ev.darkTaskbar);
+          updateTrayIconVisual();
         }
       }
     });
@@ -333,14 +355,61 @@ function getWindowHwndDecimal(win) {
   return '0';
 }
 
+async function syncScreenProtectionAll() {
+  if (!cppNative || process.platform !== 'win32') return { protected: false };
+  const protectFlag = Boolean(screenProtectionEnabled || pinLocked);
+  let mainRes = { protected: false };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const hwndMain = Number(getWindowHwndDecimal(mainWindow));
+    if (hwndMain) {
+      mainRes = await cppNative.call('set_screen_protection', { hwnd: hwndMain, enabled: protectFlag }).catch(() => ({ protected: false }));
+    }
+  }
+  if (toastWindow && !toastWindow.isDestroyed()) {
+    const hwndToast = Number(getWindowHwndDecimal(toastWindow));
+    if (hwndToast) {
+      await cppNative.call('set_screen_protection', { hwnd: hwndToast, enabled: protectFlag }).catch(() => {});
+    }
+  }
+  return mainRes;
+}
+
 function syncCppWindowChrome() {
   if (!cppNative || !mainWindow || mainWindow.isDestroyed() || process.platform !== 'win32') return;
   const hwnd = getWindowHwndDecimal(mainWindow);
   if (!hwnd || hwnd === '0') return;
   const cfg = THEME_CONFIG[currentTheme] || THEME_CONFIG.dark;
   cppNative.call('apply_dwm', { hwnd: Number(hwnd), dark: cfg.isDark, borderColor: cfg.borderColor }).catch(() => {});
-  if (screenProtectionEnabled) {
-    cppNative.call('set_screen_protection', { hwnd: Number(hwnd), enabled: true }).catch(() => {});
+  if (screenProtectionEnabled || pinLocked) {
+    syncScreenProtectionAll();
+  }
+}
+
+function clampWindowsToDisplays() {
+  const displays = screen.getAllDisplays();
+  if (!displays || displays.length === 0) return;
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMaximized()) {
+    try {
+      const b = mainWindow.getBounds();
+      const onScreen = displays.some((d) => {
+        const wa = d.workArea;
+        return b.x + 80 > wa.x && b.x < wa.x + wa.width - 80 && b.y + 40 > wa.y && b.y < wa.y + wa.height - 40;
+      });
+      if (!onScreen) {
+        const wa = screen.getPrimaryDisplay().workArea;
+        const w = Math.min(b.width, wa.width);
+        const h = Math.min(b.height, wa.height);
+        mainWindow.setBounds({
+          x: Math.round(wa.x + (wa.width - w) / 2),
+          y: Math.round(wa.y + (wa.height - h) / 2),
+          width: w,
+          height: h
+        });
+      }
+    } catch (_) {}
+  }
+  if (toastWindow && !toastWindow.isDestroyed() && toastWindow.isVisible()) {
+    syncToastOverlay();
   }
 }
 
@@ -663,13 +732,44 @@ function createWindow() {
   });
 }
 
+function buildTrayIconImage(darkBg, unreadCount) {
+  const fill = darkBg ? '#5eb5f7' : '#2481cc';
+  const badge =
+    unreadCount > 0
+      ? `<circle cx="24" cy="24" r="7.5" fill="#ef4444" stroke="${darkBg ? '#111827' : '#ffffff'}" stroke-width="2"/>` +
+        (unreadCount <= 99
+          ? `<text x="24" y="27.2" font-size="${unreadCount > 9 ? 8.2 : 9.8}" font-family="Segoe UI, sans-serif" font-weight="800" fill="#ffffff" text-anchor="middle">${unreadCount}</text>`
+          : '')
+      : '';
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">` +
+    `<circle cx="16" cy="16" r="14" fill="${fill}"/>` +
+    `<path d="M9.5 16.2l11.8-4.7c.6-.2 1.1.3.9.9l-2 9.4c-.1.6-.8.9-1.3.5l-3.4-2.5-1.7 1.6c-.2.2-.5.1-.5-.2v-2.7l6.2-5.4-7.6 4.7-2.4-.8c-.6-.2-.6-.6 0-.8z" fill="#ffffff"/>` +
+    `${badge}</svg>`;
+  try {
+    const img = nativeImage.createFromBuffer(Buffer.from(svg));
+    if (!img.isEmpty()) return img.resize({ width: 16, height: 16 });
+  } catch (_) {}
+  if (fs.existsSync(iconPngPath)) return nativeImage.createFromPath(iconPngPath).resize({ width: 16, height: 16 });
+  if (fs.existsSync(iconIcoPath)) return nativeImage.createFromPath(iconIcoPath).resize({ width: 16, height: 16 });
+  return null;
+}
+
+function updateTrayIconVisual() {
+  if (!tray) return;
+  const bucket = currentUnreadCount > 99 ? '99+' : String(currentUnreadCount);
+  const key = `${darkTaskbar ? '1' : '0'}:${bucket}`;
+  if (key === lastTrayKey) return;
+  lastTrayKey = key;
+  const nextIcon = buildTrayIconImage(darkTaskbar, currentUnreadCount);
+  if (nextIcon) tray.setImage(nextIcon);
+}
+
 function createTray() {
-  let icon = null;
-  if (fs.existsSync(iconPngPath)) icon = nativeImage.createFromPath(iconPngPath);
-  else if (fs.existsSync(iconIcoPath)) icon = nativeImage.createFromPath(iconIcoPath);
+  const icon = buildTrayIconImage(darkTaskbar, currentUnreadCount);
   if (!icon) return;
 
-  tray = new Tray(icon.resize({ width: 16, height: 16 }));
+  tray = new Tray(icon);
   tray.setToolTip('NonsenseChat Desktop');
 
   const updateTrayMenu = () => {
@@ -809,10 +909,12 @@ function ensureToastWindow() {
   toastWindow.loadFile(path.join(publicDir, 'tg-toast.html'));
   toastWindow.webContents.on('did-finish-load', () => {
     syncToastOverlay();
+    if (screenProtectionEnabled || pinLocked) syncScreenProtectionAll();
   });
   toastWindow.on('closed', () => {
     toastWindow = null;
   });
+  if (screenProtectionEnabled || pinLocked) syncScreenProtectionAll();
   return toastWindow;
 }
 
@@ -1020,10 +1122,10 @@ ipcMain.on('show-notification', (_event, data) => {
   if (!isTest && notificationMuted) return;
   if (!isTest && autoDndOnFullscreen && systemDndBusy) return;
 
-  const title = typeof data === 'string' ? data : (data.title || 'NonsenseChat');
-  const body = typeof data === 'object' ? (data.body || '') : '';
-  const chatId = typeof data === 'object' ? data.chatId : null;
-  const avatar = typeof data === 'object' ? (data.avatar || '') : '';
+  const title = pinLocked && !isTest ? 'NonsenseChat' : typeof data === 'string' ? data : (data.title || 'NonsenseChat');
+  const body = pinLocked && !isTest ? 'Новое сообщение (скрыто)' : typeof data === 'object' ? (data.body || '') : '';
+  const chatId = pinLocked && !isTest ? null : typeof data === 'object' ? data.chatId : null;
+  const avatar = pinLocked && !isTest ? '' : typeof data === 'object' ? (data.avatar || '') : '';
   const silent = typeof data === 'object' ? Boolean(data.silent) : false;
   const icon = fs.existsSync(iconPngPath) ? iconPngPath : undefined;
 
@@ -1061,11 +1163,17 @@ ipcMain.handle('is-window-focused', () => {
 });
 
 ipcMain.on('flash-window', (_event, flag) => {
-  if (mainWindow) mainWindow.flashFrame(Boolean(flag));
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.flashFrame(Boolean(flag));
+    const hwnd = Number(getWindowHwndDecimal(mainWindow));
+    if (hwnd && cppNative) cppNative.call('flash_window', { hwnd, flash: Boolean(flag), count: 3 }).catch(() => {});
+  }
 });
 
 ipcMain.on('set-unread-count', (_event, count) => {
   const n = Number(count) || 0;
+  currentUnreadCount = n;
+  updateTrayIconVisual();
   if (tray) {
     tray.setToolTip(n > 0 ? `NonsenseChat (${n} непрочитанных)` : 'NonsenseChat Desktop');
   }
@@ -1147,9 +1255,17 @@ ipcMain.handle('native-status', async () => {
 
 ipcMain.handle('set-screen-protection', async (_e, enabled) => {
   screenProtectionEnabled = Boolean(enabled);
-  if (!cppNative || !mainWindow) return { protected: false };
-  const hwnd = Number(getWindowHwndDecimal(mainWindow));
-  return await cppNative.call('set_screen_protection', { hwnd, enabled: screenProtectionEnabled }).catch(() => ({ protected: false }));
+  return await syncScreenProtectionAll();
+});
+
+ipcMain.on('set-pin-locked', (_e, locked) => {
+  pinLocked = Boolean(locked);
+  syncScreenProtectionAll();
+});
+
+ipcMain.handle('set-hotkey', async (_e, opts) => {
+  if (!cppNative) return { registered: false, error: 'C++ helper unavailable' };
+  return await cppNative.call('set_hotkey', opts || {}).catch((err) => ({ registered: false, error: err.message }));
 });
 
 ipcMain.handle('set-afk-threshold', async (_e, seconds) => {
@@ -1181,6 +1297,11 @@ ipcMain.handle('py-get-cached-messages', async (_e, payload) => {
 ipcMain.handle('py-clear-cache', async () => {
   if (!pyEngine) return { cleared: false };
   return await pyEngine.call('clear_cache', {}).catch(() => ({ cleared: false }));
+});
+
+ipcMain.handle('py-cache-prune', async (_e, opts) => {
+  if (!pyEngine) return { deletedMessages: 0, evictedMediaFiles: 0 };
+  return await pyEngine.call('cache_prune', opts || {}).catch(() => ({ deletedMessages: 0, evictedMediaFiles: 0 }));
 });
 
 ipcMain.handle('py-optimize-image', async (_e, payload) => {
@@ -1352,8 +1473,12 @@ app.whenReady().then(() => {
     createWindow();
     createTray();
     setTimeout(() => ensureToastWindow(), 600);
+    setTimeout(() => pyEngine?.call('cache_prune', {}).catch(() => {}), 15000);
     autoUpdater.startBackgroundLoop();
   }, 250);
+
+  screen.on('display-removed', clampWindowsToDisplays);
+  screen.on('display-metrics-changed', clampWindowsToDisplays);
 
   app.on('activate', () => {
     if (!mainWindow || mainWindow.isDestroyed()) createWindow();

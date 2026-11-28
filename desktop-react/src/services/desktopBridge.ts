@@ -1,4 +1,4 @@
-import { CachedSearchHit, DesktopScreenSource, DesktopUpdateState, NativeDesktopStatus } from '@/types';
+import { CachedSearchHit, DesktopScreenSource, DesktopUpdateState, NativeDesktopStatus, OptimizeImageResult } from '@/types';
 
 function getApi(): any {
   return (window as any).Desktop || (window as any).NonsenseDesktop || null;
@@ -69,12 +69,35 @@ export const desktopBridge = {
       return null;
     }
   },
-  async setScreenProtection(enabled: boolean): Promise<boolean> {
+  async setScreenProtection(enabled: boolean): Promise<{ protected: boolean; mode?: string }> {
     try {
       const res = await getApi()?.setScreenProtection?.(enabled);
-      return !!res?.protected;
+      return { protected: !!res?.protected, mode: res?.mode };
     } catch {
-      return false;
+      return { protected: false };
+    }
+  },
+  setPinLocked(locked: boolean) {
+    getApi()?.setPinLocked?.(Boolean(locked));
+  },
+  async setHotkey(opts: { mods: number; vk: number; label: string }): Promise<{ registered?: boolean; error?: string }> {
+    try {
+      return (await getApi()?.setHotkey?.(opts)) || { registered: false };
+    } catch (e: any) {
+      return { registered: false, error: e?.message };
+    }
+  },
+  onSessionChange(cb: (ev: { locked: boolean; reason?: number }) => void): () => void {
+    return getApi()?.onSessionChange?.(cb) || (() => {});
+  },
+  onPowerChange(cb: (ev: { state: 'suspend' | 'resume' }) => void): () => void {
+    return getApi()?.onPowerChange?.(cb) || (() => {});
+  },
+  async pruneCache(opts: { maxMessages?: number; maxMediaBytes?: number } = {}) {
+    try {
+      return (await getApi()?.pruneCache?.(opts)) || { deletedMessages: 0, evictedMediaFiles: 0 };
+    } catch {
+      return { deletedMessages: 0, evictedMediaFiles: 0 };
     }
   },
   async setAfkThreshold(seconds: number) {
@@ -117,14 +140,18 @@ export const desktopBridge = {
     }
   },
   async optimizeImage(source: string, kind: 'photo' | 'sticker' | 'custom_emoji' | 'story' | 'avatar' = 'photo'): Promise<string> {
+    const res = await this.optimizeImageMeta(source, kind);
+    return res.dataUrl;
+  },
+  async optimizeImageMeta(source: string, kind: 'photo' | 'sticker' | 'custom_emoji' | 'story' | 'avatar' = 'photo'): Promise<OptimizeImageResult> {
     const api = getApi();
     if (api?.optimizeImage) {
       try {
         const res = await api.optimizeImage(source, kind);
-        if (res?.dataUrl) return res.dataUrl;
+        if (res?.dataUrl) return res;
       } catch {}
     }
-    return source;
+    return { dataUrl: source };
   },
   async captureScreenshot(hideFirst = true): Promise<{ dataUrl: string; fileName: string } | null> {
     const api = getApi();

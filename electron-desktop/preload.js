@@ -56,6 +56,8 @@ const desktopBridge = {
   // C++17 Native Win32 APIs
   getNativeStatus: () => ipcRenderer.invoke('native-status'),
   setScreenProtection: (enabled) => ipcRenderer.invoke('set-screen-protection', enabled),
+  setPinLocked: (locked) => ipcRenderer.send('set-pin-locked', Boolean(locked)),
+  setHotkey: (opts) => ipcRenderer.invoke('set-hotkey', opts),
   setAfkThreshold: (seconds) => ipcRenderer.invoke('set-afk-threshold', seconds),
   onGlobalHotkey: (cb) => {
     const fn = (_e, ev) => cb(ev);
@@ -72,6 +74,16 @@ const desktopBridge = {
     ipcRenderer.on('dnd-changed', fn);
     return () => ipcRenderer.removeListener('dnd-changed', fn);
   },
+  onSessionChange: (cb) => {
+    const fn = (_e, ev) => cb(ev);
+    ipcRenderer.on('os-session-change', fn);
+    return () => ipcRenderer.removeListener('os-session-change', fn);
+  },
+  onPowerChange: (cb) => {
+    const fn = (_e, ev) => cb(ev);
+    ipcRenderer.on('os-power-change', fn);
+    return () => ipcRenderer.removeListener('os-power-change', fn);
+  },
 
   // Python 3.14 Engine (SQLite FTS5, Pillow Media, AES-256-GCM Export/Import)
   cacheChats: (chats) => ipcRenderer.invoke('py-cache-chats', chats),
@@ -81,6 +93,7 @@ const desktopBridge = {
   getCachedMessages: (chatId, limit = 100) =>
     ipcRenderer.invoke('py-get-cached-messages', { chatId, limit }),
   clearLocalCache: () => ipcRenderer.invoke('py-clear-cache'),
+  pruneCache: (opts = {}) => ipcRenderer.invoke('py-cache-prune', opts),
   optimizeImage: (source, kind = 'photo') => ipcRenderer.invoke('py-optimize-image', { source, kind }),
   captureScreenshot: (hideFirst = true) => ipcRenderer.invoke('capture-screenshot', hideFirst),
   exportChat: (opts) => ipcRenderer.invoke('export-chat', opts),

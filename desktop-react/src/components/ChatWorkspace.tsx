@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { onValue, push, ref, remove, set, update } from 'firebase/database';
 import {
+  ArrowDown,
+  ArrowLeft,
   Camera,
   Check,
   CheckCheck,
@@ -65,6 +67,8 @@ interface ChatWorkspaceProps {
   onOpenLightbox: (url: string) => void;
   onMessagesChange: (msgs: MessageItem[]) => void;
   onOpenAiSettings: () => void;
+  showBackButton?: boolean;
+  onBack?: () => void;
 }
 
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
@@ -75,6 +79,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onOpenLightbox,
   onMessagesChange,
   onOpenAiSettings,
+  showBackButton = false,
+  onBack,
 }) => {
   const {
     me,
@@ -99,6 +105,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     toggleGlobalAudioPause,
     chatSoundTones,
     setChatSoundTone,
+    saveChatScroll,
+    getChatScroll,
     showToast,
     showDialog,
   } = useApp();
@@ -154,9 +162,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const voiceStreamRef = useRef<MediaStream | null>(null);
   const voiceTimerRef = useRef<any>(null);
 
+  const feedRef = useRef<HTMLDivElement | null>(null);
   const feedBottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const typingTimeoutRef = useRef<any>(null);
+  const scrollAnchorRef = useRef<{ chatId: string; id: string; shift: number; wasAtBottom: boolean; prevCount: number }>({
+    chatId: '',
+    id: '',
+    shift: 0,
+    wasAtBottom: true,
+    prevCount: 0,
+  });
+  const [showScrollDownBtn, setShowScrollDownBtn] = useState(false);
+  const [unreadBelowCount, setUnreadBelowCount] = useState(0);
+  const [highlightMsgId, setHighlightMsgId] = useState<string>('');
+  const [loadedPhotoIds, setLoadedPhotoIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!chatId) return;
@@ -222,9 +242,85 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     return () => clearInterval(iv);
   }, [chatId, scheduledMsgs]);
 
-  useEffect(() => {
-    feedBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  // Capture ScrollTopState right before DOM updates (tdesktop list_widget rememberScrollAnchor pattern)
+  const captureFeedAnchor = () => {
+    const el = feedRef.current;
+    if (!el || !chatId) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const wasAtBottom = distFromBottom < 85;
+    saveChatScroll(chatId, el.scrollTop);
+    setShowScrollDownBtn(!wasAtBottom);
+    if (wasAtBottom) setUnreadBelowCount(0);
+
+    let anchorId = '';
+    let anchorShift = 0;
+    const children = el.querySelectorAll<HTMLElement>('[data-msg-id]');
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (child.offsetTop + child.offsetHeight > el.scrollTop + 4) {
+        anchorId = child.dataset.msgId || '';
+        anchorShift = el.scrollTop - child.offsetTop;
+        break;
+      }
+    }
+    scrollAnchorRef.current = {
+      ...scrollAnchorRef.current,
+      chatId,
+      id: anchorId,
+      shift: anchorShift,
+      wasAtBottom,
+    };
+  };
+
+  useLayoutEffect(() => {
+    const el = feedRef.current;
+    if (!el || !chatId) return;
+    const anchor = scrollAnchorRef.current;
+    const switchedChat = anchor.chatId !== chatId;
+    const prevCount = switchedChat ? 0 : anchor.prevCount;
+    const addedCount = messages.length - prevCount;
+    scrollAnchorRef.current.chatId = chatId;
+    scrollAnchorRef.current.prevCount = messages.length;
+
+    if (switchedChat) {
+      const saved = getChatScroll(chatId);
+      if (saved !== null) {
+        el.scrollTop = saved;
+        const dist = el.scrollHeight - saved - el.clientHeight;
+        setShowScrollDownBtn(dist > 85);
+      } else {
+        el.scrollTop = el.scrollHeight;
+        setShowScrollDownBtn(false);
+      }
+      setUnreadBelowCount(0);
+      return;
+    }
+
+    const lastMsg = messages[messages.length - 1];
+    const sentByMe = lastMsg && lastMsg.uid === me?.uid;
+
+    if (anchor.wasAtBottom || sentByMe) {
+      el.scrollTo({ top: el.scrollHeight, behavior: addedCount <= 2 ? 'smooth' : 'auto' });
+      setShowScrollDownBtn(false);
+      setUnreadBelowCount(0);
+    } else if (anchor.id) {
+      const target = el.querySelector<HTMLElement>(`[data-msg-id="${anchor.id}"]`);
+      if (target) {
+        el.scrollTop = target.offsetTop + anchor.shift;
+      }
+      if (addedCount > 0) setUnreadBelowCount((c) => c + addedCount);
+    }
   }, [messages.length, chatId]);
+
+  const jumpToMessage = (targetId: string) => {
+    const el = document.getElementById(`msg_${targetId}`);
+    if (!el) return showToast('Сообщение за пределами загруженной истории', undefined, 'info');
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightMsgId(targetId);
+    setTimeout(() => {
+      setHighlightMsgId((cur) => (cur === targetId ? '' : cur));
+    }, 1650);
+  };
 
   const pinnedList = useMemo(() => {
     if (Array.isArray(chat?.pinnedMsgs) && chat!.pinnedMsgs.length > 0) return chat!.pinnedMsgs;
@@ -526,10 +622,22 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           borderBottom: `1px solid ${appTheme.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
         }}
       >
-        <div
-          onClick={() => (partner ? onOpenUserProfile(partner) : onChangeRightDrawer(rightDrawerMode === 'info' ? null : 'info'))}
-          style={{ cursor: 'pointer', minWidth: 0 }}
-        >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          {showBackButton && onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="tg-icon-btn"
+              title="К списку чатов (Esc)"
+              style={{ color: appTheme.textSub, width: 30, height: 30 }}
+            >
+              <ArrowLeft size={17} />
+            </button>
+          )}
+          <div
+            onClick={() => (partner ? onOpenUserProfile(partner) : onChangeRightDrawer(rightDrawerMode === 'info' ? null : 'info'))}
+            style={{ cursor: 'pointer', minWidth: 0 }}
+          >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ color: appTheme.text, fontWeight: 600, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {displayName}
@@ -548,6 +656,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               : partner
               ? partner.online ? 'в сети' : formatLastSeen(partner.lastSeen)
               : `${(chat.members || []).length} участн.`}
+          </div>
           </div>
         </div>
 
@@ -697,7 +806,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       )}
 
       {/* Messages Feed */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '10px 18px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div
+        ref={feedRef}
+        onScroll={captureFeedAnchor}
+        style={{ flex: 1, overflowY: 'auto', padding: '10px 18px', display: 'flex', flexDirection: 'column', gap: 4, position: 'relative' }}
+      >
         {visibleMessages.map((msg, idx) => {
           const isMe = msg.uid === me?.uid && !msg.isAi;
           const prev = visibleMessages[idx - 1];
@@ -722,6 +835,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
               <div
                 id={`msg_${msg.id}`}
+                data-msg-id={msg.id}
                 onClick={() => {
                   if (selectionMode) {
                     setSelectedIds((prevIds) => (prevIds.includes(msg.id) ? prevIds.filter((x) => x !== msg.id) : [...prevIds, msg.id]));
@@ -731,6 +845,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   e.preventDefault();
                   setMsgCtxMenu({ msg, x: e.clientX, y: e.clientY });
                 }}
+                className={highlightMsgId === msg.id ? 'tg-msg-highlight' : undefined}
                 style={{
                   display: 'flex',
                   justifyContent: isMe ? 'flex-end' : 'flex-start',
@@ -796,7 +911,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
                     {msg.replyTo && (
                       <div
-                        onClick={() => document.getElementById(`msg_${msg.replyTo!.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                        onClick={() => jumpToMessage(msg.replyTo!.id)}
                         style={{
                           borderLeft: `2px solid ${appTheme.accent}`,
                           paddingLeft: 8,
@@ -837,10 +952,22 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         )}
 
                         {(msg.type === 'photo' || msg.type === 'image' || msg.type === 'gif') && msg.photoUrl && (
-                          <div style={{ position: 'relative', marginBottom: 4 }}>
+                          <div
+                            style={{
+                              position: 'relative',
+                              marginBottom: 4,
+                              borderRadius: 8,
+                              overflow: 'hidden',
+                              aspectRatio: msg.photoWidth && msg.photoHeight ? `${msg.photoWidth} / ${msg.photoHeight}` : undefined,
+                              backgroundImage: msg.photoThumb && !loadedPhotoIds[msg.id] ? `url("${msg.photoThumb}")` : undefined,
+                              backgroundSize: 'cover',
+                              backgroundPosition: 'center',
+                            }}
+                          >
                             <img
                               src={msg.photoUrl}
                               alt=""
+                              onLoad={() => setLoadedPhotoIds((p) => (p[msg.id] ? p : { ...p, [msg.id]: true }))}
                               onClick={() => {
                                 if (msg.photoSpoiler && !revealedSpoilers[msg.id]) setRevealedSpoilers((p) => ({ ...p, [msg.id]: true }));
                                 else onOpenLightbox(msg.photoUrl!);
@@ -848,6 +975,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                               style={{
                                 maxWidth: '100%', maxHeight: 330, borderRadius: 8, cursor: 'pointer', display: 'block',
                                 filter: msg.photoSpoiler && !revealedSpoilers[msg.id] ? 'blur(24px)' : 'none',
+                                opacity: msg.photoThumb && !loadedPhotoIds[msg.id] ? 0.08 : 1,
+                                transition: 'opacity 0.22s ease',
                               }}
                             />
                             {msg.selfDestructSec && <span style={{ position: 'absolute', top: 6, right: 6, background: 'rgba(0,0,0,0.6)', color: '#fb923c', fontSize: 10.5, fontWeight: 700, padding: '2px 6px', borderRadius: 999 }}>🔥 {msg.selfDestructSec}с</span>}
@@ -1051,6 +1180,63 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         })}
         <div ref={feedBottomRef} />
       </div>
+
+      {/* Floating Telegram Desktop "Jump to Bottom" Button */}
+      {showScrollDownBtn && (
+        <button
+          type="button"
+          onClick={() => {
+            if (feedRef.current) {
+              feedRef.current.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' });
+              setUnreadBelowCount(0);
+              setShowScrollDownBtn(false);
+            }
+          }}
+          title="В конец переписки"
+          style={{
+            position: 'absolute',
+            right: 22,
+            bottom: 72,
+            width: 40,
+            height: 40,
+            borderRadius: '50%',
+            border: `1px solid ${appTheme.border}`,
+            background: appTheme.glassStrong,
+            color: appTheme.text,
+            boxShadow: '0 6px 20px rgba(0,0,0,0.45)',
+            backdropFilter: 'blur(16px)',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 35,
+          }}
+        >
+          <ArrowDown size={18} />
+          {unreadBelowCount > 0 && (
+            <span
+              style={{
+                position: 'absolute',
+                top: -6,
+                right: -4,
+                minWidth: 18,
+                height: 18,
+                padding: '0 5px',
+                borderRadius: 999,
+                background: appTheme.accent,
+                color: '#0e1621',
+                fontSize: 10.5,
+                fontWeight: 800,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {unreadBelowCount > 99 ? '99+' : unreadBelowCount}
+            </span>
+          )}
+        </button>
+      )}
 
       {/* Contextual Suggestions Bar (Math, @mention, :shortcode, /template) */}
       {(calcResult || mentionSuggestions.length > 0 || shortcodeSuggestions.length > 0 || templateSuggestions.length > 0) && (
@@ -1438,10 +1624,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         onClose={() => setPhotoEditorUrl('')}
         onSend={async (meta: PhotoSendMeta) => {
           setPhotoEditorUrl('');
+          const opt = await desktopBridge.optimizeImageMeta(meta.dataUrl, 'photo');
           await pushChatMessage(
             {
-              ...buildBasePayload(), type: 'photo', photoUrl: meta.dataUrl, caption: meta.caption,
-              text: meta.caption, photoSpoiler: meta.spoiler, captionAbove: meta.captionAbove, selfDestructSec: meta.selfDestructSec || 0,
+              ...buildBasePayload(),
+              type: 'photo',
+              photoUrl: opt.dataUrl || meta.dataUrl,
+              photoThumb: opt.thumbDataUrl || meta.thumbDataUrl || '',
+              photoWidth: opt.width || meta.width || 0,
+              photoHeight: opt.height || meta.height || 0,
+              caption: meta.caption,
+              text: meta.caption,
+              photoSpoiler: meta.spoiler,
+              captionAbove: meta.captionAbove,
+              selfDestructSec: meta.selfDestructSec || 0,
             },
             meta.caption ? `📷 ${meta.caption}` : '📷 Фото'
           );

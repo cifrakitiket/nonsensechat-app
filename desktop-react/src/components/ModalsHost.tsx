@@ -665,7 +665,7 @@ export const SettingsAndEngineModal: React.FC<{ visible: boolean; initialTab?: '
                   • <strong>Node.js {nativeStatus?.nodeVersion || 'v26'} / Electron {nativeStatus?.electronVersion || '33'}</strong> — Трей, Action Center, Выбор экрана, Файлы
                 </div>
                 <div style={{ fontSize: 12, color: nativeStatus?.cpp?.engine ? '#34d399' : '#f87171' }}>
-                  • <strong>C++17 Win32 (nc_win32.exe)</strong>: {nativeStatus?.cpp?.engine ? `Активен (PID ${nativeStatus.cpp.pid}, DWM=${String(nativeStatus.cpp.dwmApi)}, ScreenGuard=${String(nativeStatus.cpp.captureProtectionApi)}, Хоткей Ctrl+Alt+N)` : nativeStatus?.cpp?.error || 'Не запущен'}
+                  • <strong>C++17 Win32 (nc_win32.exe)</strong>: {nativeStatus?.cpp?.engine ? `Активен (PID ${nativeStatus.cpp.pid}, WinBuild ${nativeStatus.cpp.winBuild || '-'}, FocusAssist=${nativeStatus.cpp.focusAssist ?? 0}, DWM=${String(nativeStatus.cpp.dwmApi)}, ScreenGuard=${String(nativeStatus.cpp.captureProtectionApi)}, ${nativeStatus.cpp.hotkey || 'Ctrl+Alt+N'})` : nativeStatus?.cpp?.error || 'Не запущен'}
                 </div>
                 <div style={{ fontSize: 12, color: nativeStatus?.python?.engine ? '#34d399' : '#f87171' }}>
                   • <strong>Python 3.14 Engine (nc_engine.py)</strong>: {nativeStatus?.python?.engine ? `Активен (Кэш: ${nativeStatus.python.cachedChats} чатов / ${nativeStatus.python.cachedMessages} сообщ., FTS5 + Pillow + AES-256)` : nativeStatus?.python?.error || 'Не запущен'}
@@ -745,6 +745,34 @@ export const SettingsAndEngineModal: React.FC<{ visible: boolean; initialTab?: '
                 <input type="checkbox" checked={autoStart} onChange={async (e) => setAutoStart(await desktopBridge.setAutoStart(e.target.checked))} />
               </label>
 
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: 10, borderRadius: 10, background: 'rgba(255,255,255,0.04)' }}>
+                <span style={{ color: appTheme.text, fontSize: 13 }}>⌨️ Глобальный хоткей показа/скрытия окна</span>
+                <select
+                  value={nativeStatus?.cpp?.hotkey || 'Ctrl+Alt+N'}
+                  onChange={async (e) => {
+                    const map: Record<string, { mods: number; vk: number; label: string }> = {
+                      'Ctrl+Alt+N': { mods: 3, vk: 78, label: 'Ctrl+Alt+N' },
+                      'Ctrl+Alt+M': { mods: 3, vk: 77, label: 'Ctrl+Alt+M' },
+                      'Ctrl+Alt+Shift+K': { mods: 7, vk: 75, label: 'Ctrl+Alt+Shift+K' },
+                    };
+                    const cfg = map[e.target.value];
+                    if (!cfg) return;
+                    const res = await desktopBridge.setHotkey(cfg);
+                    if (res?.registered) {
+                      setNativeStatus(await desktopBridge.getNativeStatus());
+                      showToast('Хоткей обновлён', cfg.label, 'success');
+                    } else {
+                      showToast('Хоткей занят', res?.error || 'Комбинация используется другой программой', 'error');
+                    }
+                  }}
+                  style={{ padding: '5px 9px', borderRadius: 8, background: appTheme.glassInput, border: `1px solid ${appTheme.border}`, color: appTheme.text, fontSize: 12 }}
+                >
+                  <option value="Ctrl+Alt+N">Ctrl + Alt + N</option>
+                  <option value="Ctrl+Alt+M">Ctrl + Alt + M</option>
+                  <option value="Ctrl+Alt+Shift+K">Ctrl + Alt + Shift + K</option>
+                </select>
+              </div>
+
               <div style={{ display: 'flex', gap: 8 }}>
                 <button
                   type="button"
@@ -764,6 +792,17 @@ export const SettingsAndEngineModal: React.FC<{ visible: boolean; initialTab?: '
                   style={{ flex: 1, padding: 9, borderRadius: 10, border: `1px solid ${appTheme.border}`, background: 'rgba(96,165,250,0.14)', color: appTheme.accent, fontWeight: 700, cursor: 'pointer', fontSize: 12.5 }}
                 >
                   🔓 Расшифровать .ncvault архив (Python AES-256)
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const pr = await desktopBridge.pruneCache();
+                    setNativeStatus(await desktopBridge.getNativeStatus());
+                    showToast('LRU-очистка выполнена', `Удалено сообщений: ${pr.deletedMessages}, медиа: ${pr.evictedMediaFiles}`, 'success');
+                  }}
+                  style={{ padding: '9px 12px', borderRadius: 10, border: `1px solid ${appTheme.border}`, background: 'rgba(255,255,255,0.06)', color: appTheme.text, fontWeight: 700, cursor: 'pointer', fontSize: 12.5 }}
+                >
+                  LRU-сжатие
                 </button>
                 <button
                   type="button"

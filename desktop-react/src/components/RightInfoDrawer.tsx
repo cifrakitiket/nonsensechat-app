@@ -19,6 +19,7 @@ interface RightInfoDrawerProps {
   onClose: () => void;
   onOpenLightbox: (url: string) => void;
   onOpenUserProfile: (u: UserProfile) => void;
+  overlay?: boolean;
 }
 
 export const RightInfoDrawer: React.FC<RightInfoDrawerProps> = ({
@@ -30,6 +31,7 @@ export const RightInfoDrawer: React.FC<RightInfoDrawerProps> = ({
   onClose,
   onOpenLightbox,
   onOpenUserProfile,
+  overlay = false,
 }) => {
   const {
     me,
@@ -107,13 +109,24 @@ export const RightInfoDrawer: React.FC<RightInfoDrawerProps> = ({
   return (
     <div
       style={{
-        width: 320,
-        minWidth: 300,
-        background: appTheme.glass,
+        width: overlay ? 320 : 300,
+        minWidth: overlay ? 300 : 292,
+        background: overlay ? appTheme.glassStrong : appTheme.glass,
         borderLeft: `1px solid ${appTheme.border}`,
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
+        ...(overlay
+          ? {
+              position: 'absolute' as const,
+              top: 0,
+              right: 0,
+              bottom: 0,
+              zIndex: 420,
+              boxShadow: '-10px 0 32px rgba(0,0,0,0.48)',
+              backdropFilter: 'blur(20px)',
+            }
+          : {}),
       }}
     >
       <div style={{ padding: '12px 14px', borderBottom: `1px solid ${appTheme.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
