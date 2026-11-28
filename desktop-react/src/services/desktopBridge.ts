@@ -1,4 +1,4 @@
-import { CachedSearchHit, DesktopScreenSource, NativeDesktopStatus } from '@/types';
+import { CachedSearchHit, DesktopScreenSource, DesktopUpdateState, NativeDesktopStatus } from '@/types';
 
 function getApi(): any {
   return (window as any).Desktop || (window as any).NonsenseDesktop || null;
@@ -185,5 +185,35 @@ export const desktopBridge = {
   },
   onDndChange(cb: (ev: { busy: boolean; state: number }) => void): () => void {
     return getApi()?.onDndChange?.(cb) || (() => {});
+  },
+  async getUpdateState(): Promise<DesktopUpdateState | null> {
+    try {
+      return (await getApi()?.getUpdateState?.()) || null;
+    } catch {
+      return null;
+    }
+  },
+  async checkForUpdates(silent = false): Promise<DesktopUpdateState | null> {
+    try {
+      return (await getApi()?.checkForUpdates?.(silent)) || null;
+    } catch {
+      return null;
+    }
+  },
+  async downloadUpdate(): Promise<DesktopUpdateState | null> {
+    return await getApi()?.downloadUpdate?.();
+  },
+  async installUpdate(): Promise<{ restarting?: boolean } | null> {
+    return await getApi()?.installUpdate?.();
+  },
+  async setAutoUpdate(enabled: boolean): Promise<DesktopUpdateState | null> {
+    try {
+      return (await getApi()?.setAutoUpdate?.(enabled)) || null;
+    } catch {
+      return null;
+    }
+  },
+  onUpdateState(cb: (state: DesktopUpdateState) => void): () => void {
+    return getApi()?.onUpdateState?.(cb) || (() => {});
   },
 };

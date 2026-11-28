@@ -86,6 +86,18 @@ const desktopBridge = {
   exportChat: (opts) => ipcRenderer.invoke('export-chat', opts),
   importEncryptedChat: (password) => ipcRenderer.invoke('import-encrypted-chat', password),
 
+  // Auto-Updater (Telegram Desktop Style)
+  getUpdateState: () => ipcRenderer.invoke('updater-get-state'),
+  checkForUpdates: (silent = false) => ipcRenderer.invoke('updater-check', Boolean(silent)),
+  downloadUpdate: () => ipcRenderer.invoke('updater-download'),
+  installUpdate: () => ipcRenderer.invoke('updater-install'),
+  setAutoUpdate: (enabled) => ipcRenderer.invoke('updater-set-auto', Boolean(enabled)),
+  onUpdateState: (cb) => {
+    const fn = (_e, state) => cb(state);
+    ipcRenderer.on('update-state', fn);
+    return () => ipcRenderer.removeListener('update-state', fn);
+  },
+
   // Screen Share, Clipboard, File Save, External Links
   getScreenSources: (types = ['screen', 'window']) => ipcRenderer.invoke('get-desktop-sources', types),
   saveFileDialog: (opts) => ipcRenderer.invoke('save-file-dialog', opts),

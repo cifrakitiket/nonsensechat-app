@@ -8,6 +8,7 @@ import {
   Lock,
   LogOut,
   Plus,
+  RefreshCw,
   Search,
   Shield,
   Sparkles,
@@ -531,6 +532,11 @@ export const SettingsAndEngineModal: React.FC<{ visible: boolean; initialTab?: '
     toastPosition,
     setToastPosition,
     sendTestNotification,
+    updateState,
+    checkForUpdates,
+    downloadUpdate,
+    installUpdate,
+    setAutoDownloadUpdates,
   } = useApp();
 
   const [tab, setTab] = useState<'profile' | 'pc' | 'ai' | 'privacy'>(initialTab);
@@ -664,6 +670,69 @@ export const SettingsAndEngineModal: React.FC<{ visible: boolean; initialTab?: '
                 <div style={{ fontSize: 12, color: nativeStatus?.python?.engine ? '#34d399' : '#f87171' }}>
                   • <strong>Python 3.14 Engine (nc_engine.py)</strong>: {nativeStatus?.python?.engine ? `Активен (Кэш: ${nativeStatus.python.cachedChats} чатов / ${nativeStatus.python.cachedMessages} сообщ., FTS5 + Pillow + AES-256)` : nativeStatus?.python?.error || 'Не запущен'}
                 </div>
+              </div>
+
+              <div style={{ padding: 12, borderRadius: 14, background: 'rgba(106,179,243,0.08)', border: `1px solid ${appTheme.border}`, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <div>
+                    <div style={{ color: appTheme.text, fontWeight: 700, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <RefreshCw size={14} color={appTheme.accent} /> Автообновления NonsenseChat Desktop · v{updateState.currentVersion}
+                    </div>
+                    <div style={{ color: updateState.status === 'error' ? '#f87171' : appTheme.textSub, fontSize: 11.5, marginTop: 2 }}>
+                      {updateState.status === 'checking' && 'Проверяем наличие новой версии...'}
+                      {updateState.status === 'downloading' &&
+                        `Скачивание v${updateState.availableVersion}: ${updateState.progress}% (${(updateState.downloadedBytes / 1048576).toFixed(1)} МБ${updateState.totalBytes ? ` / ${(updateState.totalBytes / 1048576).toFixed(1)} МБ` : ''})`}
+                      {updateState.status === 'downloaded' && `Версия v${updateState.availableVersion} загружена и готова к установке`}
+                      {updateState.status === 'available' && `Доступна новая версия v${updateState.availableVersion}`}
+                      {updateState.status === 'up-to-date' && 'Установлена самая свежая версия'}
+                      {updateState.status === 'idle' && 'Фоновые проверки каждые 2 часа (VK Cloud + GitHub Releases)'}
+                      {updateState.status === 'error' && (updateState.error || 'Не удалось проверить обновление')}
+                    </div>
+                  </div>
+                  {updateState.status === 'downloaded' ? (
+                    <button
+                      type="button"
+                      onClick={() => installUpdate()}
+                      style={{ padding: '7px 12px', borderRadius: 9, border: 'none', background: appTheme.accent, color: '#0e1621', fontWeight: 800, fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                    >
+                      Перезапустить и обновить
+                    </button>
+                  ) : updateState.status === 'available' ? (
+                    <button
+                      type="button"
+                      onClick={() => downloadUpdate()}
+                      style={{ padding: '7px 12px', borderRadius: 9, border: 'none', background: appTheme.accent, color: '#0e1621', fontWeight: 800, fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                    >
+                      Скачать
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={updateState.status === 'checking' || updateState.status === 'downloading'}
+                      onClick={() => checkForUpdates(false)}
+                      style={{ padding: '7px 12px', borderRadius: 9, border: `1px solid ${appTheme.border}`, background: 'rgba(255,255,255,0.06)', color: appTheme.text, fontWeight: 700, fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap', opacity: updateState.status === 'checking' || updateState.status === 'downloading' ? 0.6 : 1 }}
+                    >
+                      Проверить
+                    </button>
+                  )}
+                </div>
+
+                {updateState.status === 'downloading' && (
+                  <div style={{ width: '100%', height: 6, borderRadius: 999, background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
+                    <div style={{ width: `${Math.max(4, updateState.progress)}%`, height: '100%', background: appTheme.accent, transition: 'width 0.15s ease' }} />
+                  </div>
+                )}
+
+                {updateState.notes && (updateState.status === 'available' || updateState.status === 'downloading' || updateState.status === 'downloaded') && (
+                  <div style={{ fontSize: 11.5, color: appTheme.textSub, background: 'rgba(0,0,0,0.2)', borderRadius: 8, padding: '6px 9px', maxHeight: 72, overflowY: 'auto', whiteSpace: 'pre-wrap' }}>
+                    {updateState.notes}
+                  </div>
+                )}
+
+                <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5, color: appTheme.text, cursor: 'pointer' }}>
+                  <span>Автоматически скачивать обновления в фоне</span>
+                  <input type="checkbox" checked={updateState.autoDownload} onChange={(e) => setAutoDownloadUpdates(e.target.checked)} />
+                </label>
               </div>
 
               <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 10, borderRadius: 10, background: 'rgba(255,255,255,0.04)', color: appTheme.text, fontSize: 13 }}>

@@ -254,3 +254,23 @@ export interface NativeDesktopStatus {
   systemDndBusy?: boolean;
   autoDndOnFullscreen?: boolean;
 }
+
+export interface DesktopUpdateState {
+  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'up-to-date' | 'error';
+  currentVersion: string;
+  availableVersion: string;
+  notes: string;
+  publishedAt: string;
+  kind: 'asar' | 'zip' | 'exe' | '';
+  fileSize: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  progress: number;
+  speedBps: number;
+  autoDownload: boolean;
+  lastCheckedAt: number;
+  hasReadyPackage?: boolean;
+  error: string;
+  justUpdated?: boolean;
+  justUpdatedVersion?: string;
+}

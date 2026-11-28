@@ -22,6 +22,7 @@ import {
   ChatWallpaperKey,
   ClearVoiceConfig,
   CustomFolder,
+  DesktopUpdateState,
   DialogConfig,
   FriendRequestItem,
   GlobalAudioTrack,
@@ -235,6 +236,11 @@ interface AppContextValue {
   toastPosition: 'bottom-right' | 'top-right';
   setToastPosition: (pos: 'bottom-right' | 'top-right') => void;
   sendTestNotification: () => void;
+  updateState: DesktopUpdateState;
+  checkForUpdates: (silent?: boolean) => Promise<void>;
+  downloadUpdate: () => Promise<void>;
+  installUpdate: () => Promise<void>;
+  setAutoDownloadUpdates: (enabled: boolean) => Promise<void>;
 }
 
 const PREFS_STORAGE_KEY = 'nc_desktop_tg_prefs_v3';
@@ -300,6 +306,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [toastPosition, setToastPosition] = useState<'bottom-right' | 'top-right'>(
     initialPrefs.toastPosition === 'top-right' ? 'top-right' : 'bottom-right'
   );
+  const [updateState, setUpdateState] = useState<DesktopUpdateState>({
+    status: 'idle',
+    currentVersion: '3.1.0',
+    availableVersion: '',
+    notes: '',
+    publishedAt: '',
+    kind: '',
+    fileSize: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    progress: 0,
+    speedBps: 0,
+    autoDownload: true,
+    lastCheckedAt: 0,
+    error: '',
+  });
   const [isAfk, setIsAfk] = useState<boolean>(false);
   const [systemDndBusy, setSystemDndBusy] = useState<boolean>(false);
   const [quickTemplates, setQuickTemplates] = useState<QuickTemplateItem[]>(
@@ -412,6 +434,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     desktopBridge.setToastConfig({ customOverlay: customToastEnabled, position: toastPosition });
   }, [customToastEnabled, toastPosition]);
+
+  // Subscribe to Telegram-style Auto-Updater state from Electron main process
+  useEffect(() => {
+    desktopBridge.getUpdateState().then((st) => {
+      if (st) setUpdateState(st);
+    });
+    const offUpdate = desktopBridge.onUpdateState((st) => {
+      if (st) setUpdateState(st);
+    });
+    return () => offUpdate();
+  }, []);
+
+  // Instant update ping via RTDB app_config/desktop_update (zero-delay push trigger)
+  useEffect(() => {
+    if (!authUser?.uid) return;
+    const updRef = ref(rtdb, 'app_config/desktop_update');
+    return onValue(updRef, (snap) => {
+      const val = snap.val();
+      if (val && typeof val === 'object' && val.version) {
+        desktopBridge.checkForUpdates(true).catch(() => {});
+      }
+    });
+  }, [authUser?.uid]);
 
   // Sync theme to Electron + C++17 DWM Chrome
   useEffect(() => {
@@ -1463,6 +1508,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
+  const checkForUpdates = async (silent = false) => {
+    const st = await desktopBridge.checkForUpdates(silent);
+    if (st) setUpdateState(st);
+    if (!silent && st) {
+      if (st.status === 'up-to-date') {
+        showToast('Установлена актуальная версия', `NonsenseChat Desktop v${st.currentVersion}`, 'success');
+      } else if (st.status === 'error') {
+        showToast('Не удалось проверить обновления', st.error || 'Проверьте подключение к сети', 'error');
+      }
+    }
+  };
+
+  const downloadUpdate = async () => {
+    try {
+      const st = await desktopBridge.downloadUpdate();
+      if (st) setUpdateState(st);
+    } catch (e: any) {
+      showToast('Ошибка загрузки обновления', e?.message || '', 'error');
+    }
+  };
+
+  const installUpdate = async () => {
+    try {
+      await desktopBridge.installUpdate();
+    } catch (e: any) {
+      showToast('Установка не выполнена', e?.message || '', 'error');
+    }
+  };
+
+  const setAutoDownloadUpdates = async (enabled: boolean) => {
+    const st = await desktopBridge.setAutoUpdate(enabled);
+    if (st) setUpdateState(st);
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -1495,6 +1574,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         customEmojiMap, lastWheelSpinAt, claimDailyWheelBonus, grantPirozhkiToUser,
         creatorAddFriendDirect, removeMyPrefix,
         customToastEnabled, setCustomToastEnabled, toastPosition, setToastPosition, sendTestNotification,
+        updateState, checkForUpdates, downloadUpdate, installUpdate, setAutoDownloadUpdates,
       }}
     >
       {children}

@@ -19,6 +19,7 @@ const http = require('http');
 const https = require('https');
 const readline = require('readline');
 const { spawn } = require('child_process');
+const { DesktopAutoUpdater } = require('./updater');
 
 // Set Application User Model ID for Windows Notifications
 if (process.platform === 'win32') {
@@ -62,6 +63,8 @@ let autoDndOnFullscreen = true;
 let firstMinimizeShown = false;
 let currentTheme = 'dark';
 let screenProtectionEnabled = false;
+let autoUpdater = null;
+let refreshTrayMenu = null;
 let toastWindow = null;
 let activeToasts = [];
 let toastTimerInterval = null;
@@ -671,6 +674,27 @@ function createTray() {
 
   const updateTrayMenu = () => {
     const isAutoStart = app.getLoginItemSettings().openAtLogin;
+    const updState = autoUpdater ? autoUpdater.getPublicState() : null;
+    const updateMenuItem =
+      updState && updState.status === 'downloaded'
+        ? {
+            label: `Обновить до v${updState.availableVersion} (Перезапуск)`,
+            click: () => {
+              try { autoUpdater?.installAndRestart(); } catch (_) {}
+            }
+          }
+        : {
+            label: 'Проверить обновления...',
+            click: () => {
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                if (mainWindow.isMinimized()) mainWindow.restore();
+                mainWindow.show();
+                mainWindow.focus();
+              }
+              autoUpdater?.checkForUpdates(false).catch(() => {});
+            }
+          };
+
     const contextMenu = Menu.buildFromTemplate([
       {
         label: 'Открыть NonsenseChat (Ctrl+Alt+N)',
@@ -683,6 +707,8 @@ function createTray() {
         }
       },
       { label: 'Свернуть в трей', click: () => mainWindow?.hide() },
+      { type: 'separator' },
+      updateMenuItem,
       { type: 'separator' },
       {
         label: 'Без звука уведомлений',
@@ -723,6 +749,7 @@ function createTray() {
     tray.setContextMenu(contextMenu);
   };
 
+  refreshTrayMenu = updateTrayMenu;
   updateTrayMenu();
   tray.on('click', () => {
     if (!mainWindow) return;
@@ -1078,6 +1105,30 @@ ipcMain.handle('set-auto-dnd', (_e, enabled) => {
   return autoDndOnFullscreen;
 });
 
+ipcMain.handle('updater-get-state', () => {
+  return autoUpdater ? autoUpdater.getPublicState() : null;
+});
+
+ipcMain.handle('updater-check', async (_e, silent) => {
+  if (!autoUpdater) return null;
+  return await autoUpdater.checkForUpdates(Boolean(silent));
+});
+
+ipcMain.handle('updater-download', async () => {
+  if (!autoUpdater) return null;
+  return await autoUpdater.downloadUpdate();
+});
+
+ipcMain.handle('updater-install', () => {
+  if (!autoUpdater) return { restarting: false };
+  return autoUpdater.installAndRestart();
+});
+
+ipcMain.handle('updater-set-auto', (_e, enabled) => {
+  if (!autoUpdater) return null;
+  return autoUpdater.setAutoDownload(Boolean(enabled));
+});
+
 // C++17 Win32 Calls
 ipcMain.handle('native-status', async () => {
   const cpp = cppNative ? await cppNative.call('status').catch((e) => ({ error: e.message })) : { error: 'not running' };
@@ -1277,10 +1328,31 @@ app.whenReady().then(() => {
   startBackend();
   startMultiLanguageSidecars();
 
+  autoUpdater = new DesktopAutoUpdater({
+    app,
+    onStateChange: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update-state', state);
+      }
+      refreshTrayMenu?.();
+    },
+    onNotify: ({ title, body }) => {
+      if (toastConfig.customOverlay) {
+        try { pushCustomToast({ title, body, chatId: '', avatar: '' }); } catch (_) {}
+      } else if (Notification.isSupported()) {
+        try { new Notification({ title, body, icon: fs.existsSync(iconPngPath) ? iconPngPath : undefined }).show(); } catch (_) {}
+      }
+    },
+    onBeforeQuitForInstall: () => {
+      isQuitting = true;
+    }
+  });
+
   setTimeout(() => {
     createWindow();
     createTray();
     setTimeout(() => ensureToastWindow(), 600);
+    autoUpdater.startBackgroundLoop();
   }, 250);
 
   app.on('activate', () => {
@@ -1291,6 +1363,7 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   isQuitting = true;
   saveWindowState();
+  autoUpdater?.stop();
   if (toastTimerInterval) {
     clearInterval(toastTimerInterval);
     toastTimerInterval = null;

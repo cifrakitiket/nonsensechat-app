@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Archive,
+  ArrowDownCircle,
   Bookmark,
   CheckCheck,
   ChevronDown,
@@ -12,6 +13,7 @@ import {
   MessageCircle,
   Moon,
   Phone,
+  RefreshCw,
   Settings,
   ShoppingBag,
   Sparkles,
@@ -66,6 +68,9 @@ export const FolderRail: React.FC<FolderRailProps> = ({
     setActiveChatId,
     openAiHubChat,
     showToast,
+    updateState,
+    checkForUpdates,
+    installUpdate,
   } = useApp();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -252,6 +257,55 @@ export const FolderRail: React.FC<FolderRailProps> = ({
             );
           })}
         </div>
+
+        {/* Classic Telegram Desktop Bottom Update Pill */}
+        {updateState.status === 'downloaded' && (
+          <button
+            type="button"
+            onClick={() => installUpdate()}
+            title={`Перезапустить и обновить до v${updateState.availableVersion}`}
+            style={{
+              width: 58,
+              padding: '8px 2px',
+              borderRadius: 10,
+              border: 'none',
+              background: appTheme.accent,
+              color: '#0e1621',
+              cursor: 'pointer',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 3,
+              marginTop: 4,
+              boxShadow: '0 4px 14px rgba(106,179,243,0.35)',
+            }}
+          >
+            <RefreshCw size={18} />
+            <span style={{ fontSize: 9.5, fontWeight: 800 }}>Обновить</span>
+          </button>
+        )}
+        {updateState.status === 'downloading' && (
+          <div
+            onClick={() => onOpenSettings('pc')}
+            title={`Загрузка обновления v${updateState.availableVersion}: ${updateState.progress}%`}
+            style={{
+              width: 58,
+              padding: '7px 2px',
+              borderRadius: 10,
+              background: 'rgba(106,179,243,0.14)',
+              color: appTheme.accent,
+              cursor: 'pointer',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 3,
+              marginTop: 4,
+            }}
+          >
+            <ArrowDownCircle size={17} />
+            <span style={{ fontSize: 9.5, fontWeight: 700 }}>{updateState.progress}%</span>
+          </div>
+        )}
       </div>
 
       {/* Classic Telegram Desktop Slide Navigation Drawer */}
@@ -393,8 +447,40 @@ export const FolderRail: React.FC<FolderRailProps> = ({
               </button>
             </div>
 
-            <div style={{ padding: '10px 16px', fontSize: 11.5, color: appTheme.textSub }}>
-              NonsenseChat Desktop · v3.0
+            {updateState.status === 'downloaded' && (
+              <div style={{ padding: '0 10px 6px' }}>
+                <button
+                  type="button"
+                  onClick={() => { setDrawerOpen(false); installUpdate(); }}
+                  style={{
+                    width: '100%', padding: '9px 12px', borderRadius: 10, border: 'none',
+                    background: appTheme.accent, color: '#0e1621', fontWeight: 800, fontSize: 12.5,
+                    cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+                  }}
+                >
+                  <RefreshCw size={14} /> Обновить до v{updateState.availableVersion}
+                </button>
+              </div>
+            )}
+
+            <div style={{ padding: '10px 16px', fontSize: 11.5, color: appTheme.textSub, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span>NonsenseChat · v{updateState.currentVersion}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (updateState.status === 'downloaded') installUpdate();
+                  else checkForUpdates(false);
+                }}
+                style={{ background: 'transparent', border: 'none', color: appTheme.accent, fontSize: 11.5, fontWeight: 600, cursor: 'pointer', padding: 0 }}
+              >
+                {updateState.status === 'checking'
+                  ? 'Проверка...'
+                  : updateState.status === 'downloading'
+                  ? `Загр. ${updateState.progress}%`
+                  : updateState.status === 'downloaded'
+                  ? 'Установить'
+                  : 'Обновить'}
+              </button>
             </div>
           </div>
         </div>
