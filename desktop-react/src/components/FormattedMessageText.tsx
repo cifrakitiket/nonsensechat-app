@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
 import { UserProfile } from '@/types';
 import { desktopBridge } from '@/services/desktopBridge';
 
@@ -57,6 +58,7 @@ const InlineFormattedSegment: React.FC<{
   onHashtagPress?: (tag: string) => void;
   onCopyCode?: (code: string) => void;
   onTimecodePress?: (seconds: number) => void;
+  depth?: number;
 }> = ({
   line,
   accent,
@@ -67,11 +69,31 @@ const InlineFormattedSegment: React.FC<{
   onHashtagPress,
   onCopyCode,
   onTimecodePress,
+  depth = 0,
 }) => {
   const [revealed, setRevealed] = useState<Record<number, boolean>>({});
   const tokenRegex =
-    /(\|\|[^|\n]+\|\||`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|https?:\/\/[^\s<>"']+|@[a-zA-Zа-яА-ЯёЁ0-9_]+|#[a-zA-Zа-яА-ЯёЁ0-9_]+|\b\d{1,2}:\d{2}\b)/g;
+    /(\|\|[^|\n]+\|\||`[^`\n]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|(?<!\*)\*[^*\n]+\*(?!\*)|https?:\/\/[^\s<>"']+|@[a-zA-Zа-яА-ЯёЁ0-9_]+|#[a-zA-Zа-яА-ЯёЁ0-9_]+|\b\d{1,2}:\d{2}\b)/g;
   const parts = line.split(tokenRegex);
+
+  const renderNested = (inner: string, keyPrefix: string) =>
+    depth < 2 ? (
+      <InlineFormattedSegment
+        key={keyPrefix}
+        line={inner}
+        accent={accent}
+        fontSize={fontSize}
+        highlightQuery={highlightQuery}
+        usersMap={usersMap}
+        onMentionPress={onMentionPress}
+        onHashtagPress={onHashtagPress}
+        onCopyCode={onCopyCode}
+        onTimecodePress={onTimecodePress}
+        depth={depth + 1}
+      />
+    ) : (
+      renderHighlighted(inner, highlightQuery || '', keyPrefix)
+    );
 
   return (
     <>
@@ -84,22 +106,14 @@ const InlineFormattedSegment: React.FC<{
           return (
             <span
               key={idx}
+              className={`tg-text-spoiler${isRev ? ' revealed' : ''}`}
               onClick={(e) => {
                 e.stopPropagation();
                 setRevealed((p) => ({ ...p, [idx]: !p[idx] }));
               }}
-              title={isRev ? 'Нажмите чтобы скрыть' : 'Спойлер — нажмите чтобы открыть'}
-              style={{
-                cursor: 'pointer',
-                background: isRev ? 'rgba(255,255,255,0.08)' : 'rgba(148,163,184,0.34)',
-                color: isRev ? 'inherit' : 'transparent',
-                borderRadius: 5,
-                padding: '0 4px',
-                textShadow: isRev ? 'none' : '0 0 8px rgba(255,255,255,0.6)',
-                transition: 'all 0.15s',
-              }}
+              title={isRev ? 'Нажмите, чтобы скрыть' : 'Спойлер — нажмите, чтобы открыть'}
             >
-              {inner}
+              {renderNested(inner, `sp_${idx}`)}
             </span>
           );
         }
@@ -114,7 +128,7 @@ const InlineFormattedSegment: React.FC<{
                 if (onCopyCode) onCopyCode(codeVal);
                 else desktopBridge.copyText(codeVal);
               }}
-              title="Нажмите чтобы скопировать код"
+              title="Нажмите, чтобы скопировать код"
               style={{
                 fontFamily: 'Consolas, monospace',
                 fontSize: Math.max(12, fontSize - 1),
@@ -127,6 +141,27 @@ const InlineFormattedSegment: React.FC<{
             >
               {codeVal}
             </code>
+          );
+        }
+
+        const mdLink = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/i);
+        if (mdLink) {
+          const label = mdLink[1];
+          const href = mdLink[2];
+          return (
+            <a
+              key={idx}
+              href={href}
+              title={href}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                desktopBridge.openExternal(href);
+              }}
+              style={{ color: accent, textDecoration: 'underline', textUnderlineOffset: '2px', cursor: 'pointer' }}
+            >
+              {label}
+            </a>
           );
         }
 
@@ -147,13 +182,24 @@ const InlineFormattedSegment: React.FC<{
         }
 
         if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-          return <strong key={idx}>{renderHighlighted(part.slice(2, -2), highlightQuery || '', `b_${idx}`)}</strong>;
+          return <strong key={idx}>{renderNested(part.slice(2, -2), `b_${idx}`)}</strong>;
+        }
+        if (part.startsWith('__') && part.endsWith('__') && part.length > 4) {
+          return (
+            <u key={idx} style={{ textDecorationThickness: '1.5px', textUnderlineOffset: '2px' }}>
+              {renderNested(part.slice(2, -2), `u_${idx}`)}
+            </u>
+          );
         }
         if (part.startsWith('~~') && part.endsWith('~~') && part.length > 4) {
-          return <del key={idx} style={{ opacity: 0.75 }}>{renderHighlighted(part.slice(2, -2), highlightQuery || '', `s_${idx}`)}</del>;
+          return (
+            <del key={idx} style={{ opacity: 0.76 }}>
+              {renderNested(part.slice(2, -2), `s_${idx}`)}
+            </del>
+          );
         }
-        if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-          return <em key={idx}>{renderHighlighted(part.slice(1, -1), highlightQuery || '', `i_${idx}`)}</em>;
+        if (part.startsWith('*') && part.endsWith('*') && part.length > 2 && !part.startsWith('**')) {
+          return <em key={idx}>{renderNested(part.slice(1, -1), `i_${idx}`)}</em>;
         }
         if (/^https?:\/\//i.test(part)) {
           return (
@@ -220,6 +266,130 @@ const InlineFormattedSegment: React.FC<{
   );
 };
 
+const CodeFenceBlock: React.FC<{
+  lang: string;
+  code: string;
+  accent: string;
+  onCopyCode?: (code: string) => void;
+}> = ({ lang, code, accent, onCopyCode }) => {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div
+      style={{
+        margin: '4px 0',
+        borderRadius: 9,
+        overflow: 'hidden',
+        background: 'rgba(10, 15, 25, 0.78)',
+        border: '1px solid rgba(255,255,255,0.08)',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '3px 9px',
+          background: 'rgba(255,255,255,0.05)',
+          fontSize: 10.5,
+          color: accent,
+          fontWeight: 600,
+        }}
+      >
+        <span>{lang || 'code'}</span>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (onCopyCode) onCopyCode(code);
+            else desktopBridge.copyText(code);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1200);
+          }}
+          style={{
+            background: 'transparent',
+            border: 'none',
+            color: 'rgba(255,255,255,0.75)',
+            fontSize: 10.5,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+          }}
+        >
+          {copied ? <Check size={11} color="#4ade80" /> : <Copy size={11} />}
+          {copied ? 'Скопировано' : 'Копировать'}
+        </button>
+      </div>
+      <pre
+        style={{
+          margin: 0,
+          padding: '7px 10px',
+          fontFamily: 'Consolas, monospace',
+          fontSize: 12.5,
+          lineHeight: 1.4,
+          color: '#a5f3fc',
+          overflowX: 'auto',
+          whiteSpace: 'pre-wrap',
+        }}
+      >
+        {code}
+      </pre>
+    </div>
+  );
+};
+
+interface TextBlock {
+  kind: 'code' | 'quote' | 'lines';
+  lang?: string;
+  lines: string[];
+}
+
+function splitMarkdownBlocks(rawText: string): TextBlock[] {
+  const blocks: TextBlock[] = [];
+  const allLines = String(rawText).split('\n');
+  let i = 0;
+
+  while (i < allLines.length) {
+    const line = allLines[i];
+    const fenceOpen = line.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
+    if (fenceOpen) {
+      const codeLines: string[] = [];
+      let j = i + 1;
+      let closed = false;
+      while (j < allLines.length) {
+        if (/^```\s*$/.test(allLines[j])) {
+          closed = true;
+          break;
+        }
+        codeLines.push(allLines[j]);
+        j++;
+      }
+      if (closed) {
+        blocks.push({ kind: 'code', lang: fenceOpen[1] || '', lines: codeLines });
+        i = j + 1;
+        continue;
+      }
+    }
+
+    if (/^\s*>\s?/.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < allLines.length && /^\s*>\s?/.test(allLines[i])) {
+        quoteLines.push(allLines[i].replace(/^\s*>\s?/, ''));
+        i++;
+      }
+      blocks.push({ kind: 'quote', lines: quoteLines });
+      continue;
+    }
+
+    const last = blocks[blocks.length - 1];
+    if (last && last.kind === 'lines') last.lines.push(line);
+    else blocks.push({ kind: 'lines', lines: [line] });
+    i++;
+  }
+
+  return blocks;
+}
+
 export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
   text,
   color,
@@ -236,13 +406,16 @@ export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
 }) => {
   const firstUrl = useMemo(() => {
     if (!text) return null;
-    const m = String(text).match(/https?:\/\/[^\s<>"']+/i);
-    if (!m) return null;
+    const clean = String(text).replace(/\|\|[^|\n]+\|\|/g, '');
+    const mdMatch = clean.match(/\[[^\]]+\]\((https?:\/\/[^\s)]+)\)/i);
+    const bareMatch = clean.match(/https?:\/\/[^\s<>"')]+/i);
+    const raw = mdMatch?.[1] || bareMatch?.[0];
+    if (!raw) return null;
     try {
-      const u = new URL(m[0]);
-      return { raw: m[0], host: u.hostname.replace(/^www\./, ''), path: u.pathname !== '/' ? u.pathname : '' };
+      const u = new URL(raw);
+      return { raw, host: u.hostname.replace(/^www\./, ''), path: u.pathname !== '/' ? u.pathname : '' };
     } catch {
-      return { raw: m[0], host: m[0].replace(/^https?:\/\//i, '').split('/')[0], path: '' };
+      return { raw, host: raw.replace(/^https?:\/\//i, '').split('/')[0], path: '' };
     }
   }, [text]);
 
@@ -263,7 +436,10 @@ export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
             <button
               type="button"
               key={`${pid}_${iid}_${i}`}
-              onClick={(e) => { e.stopPropagation(); onCustomEmojiPress?.(pid, iid); }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCustomEmojiPress?.(pid, iid);
+              }}
               style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer' }}
             >
               {uri ? (
@@ -278,65 +454,107 @@ export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
     );
   }
 
-  const lines = String(text).split('\n');
+  const blocks = splitMarkdownBlocks(String(text));
   const ceSize = Math.round(fontSize * 1.45);
+
+  const renderRichLine = (line: string, keyPrefix: string) => {
+    const segments = line.split(/(\[ce:[^:\]]+:[^:\]]+\])/g).filter(Boolean);
+    return (
+      <div key={keyPrefix} style={{ minHeight: line ? undefined : 10 }}>
+        {segments.map((seg, sIdx) => {
+          const ceMatch = seg.match(/^\[ce:([^:\]]+):([^:\]]+)\]$/);
+          if (ceMatch) {
+            const pid = ceMatch[1];
+            const iid = ceMatch[2];
+            const uri = customEmojiMap?.[`${pid}:${iid}`];
+            return (
+              <button
+                type="button"
+                key={`ce_${keyPrefix}_${sIdx}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCustomEmojiPress?.(pid, iid);
+                }}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  padding: 0,
+                  margin: '0 2px',
+                  verticalAlign: 'middle',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                }}
+              >
+                {uri ? (
+                  <img src={uri} alt="" style={{ width: ceSize, height: ceSize, borderRadius: 5, objectFit: 'cover' }} />
+                ) : (
+                  <span>🎨</span>
+                )}
+              </button>
+            );
+          }
+          return (
+            <InlineFormattedSegment
+              key={`seg_${keyPrefix}_${sIdx}`}
+              line={seg}
+              accent={accent}
+              fontSize={fontSize}
+              highlightQuery={highlightQuery}
+              usersMap={usersMap}
+              onMentionPress={onMentionPress}
+              onHashtagPress={onHashtagPress}
+              onCopyCode={onCopyCode}
+              onTimecodePress={onTimecodePress}
+            />
+          );
+        })}
+      </div>
+    );
+  };
 
   return (
     <div className="selectable" style={{ color, fontSize, lineHeight: 1.45, wordBreak: 'break-word' }}>
-      {lines.map((line, lIdx) => {
-        const segments = line.split(/(\[ce:[^:\]]+:[^:\]]+\])/g).filter(Boolean);
+      {blocks.map((block, bIdx) => {
+        if (block.kind === 'code') {
+          return (
+            <CodeFenceBlock
+              key={`blk_${bIdx}`}
+              lang={block.lang || ''}
+              code={block.lines.join('\n')}
+              accent={accent}
+              onCopyCode={onCopyCode}
+            />
+          );
+        }
+        if (block.kind === 'quote') {
+          return (
+            <blockquote
+              key={`blk_${bIdx}`}
+              style={{
+                margin: '4px 0',
+                padding: '4px 9px',
+                borderLeft: `3px solid ${accent}`,
+                background: 'rgba(255,255,255,0.06)',
+                borderRadius: '0 8px 8px 0',
+              }}
+            >
+              {block.lines.map((ql, qIdx) => renderRichLine(ql, `q_${bIdx}_${qIdx}`))}
+            </blockquote>
+          );
+        }
         return (
-          <div key={lIdx} style={{ minHeight: line ? undefined : 10 }}>
-            {segments.map((seg, sIdx) => {
-              const ceMatch = seg.match(/^\[ce:([^:\]]+):([^:\]]+)\]$/);
-              if (ceMatch) {
-                const pid = ceMatch[1];
-                const iid = ceMatch[2];
-                const uri = customEmojiMap?.[`${pid}:${iid}`];
-                return (
-                  <button
-                    type="button"
-                    key={`ce_${lIdx}_${sIdx}`}
-                    onClick={(e) => { e.stopPropagation(); onCustomEmojiPress?.(pid, iid); }}
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      padding: 0,
-                      margin: '0 2px',
-                      verticalAlign: 'middle',
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                    }}
-                  >
-                    {uri ? (
-                      <img src={uri} alt="" style={{ width: ceSize, height: ceSize, borderRadius: 5, objectFit: 'cover' }} />
-                    ) : (
-                      <span>🎨</span>
-                    )}
-                  </button>
-                );
-              }
-              return (
-                <InlineFormattedSegment
-                  key={`seg_${lIdx}_${sIdx}`}
-                  line={seg}
-                  accent={accent}
-                  fontSize={fontSize}
-                  highlightQuery={highlightQuery}
-                  usersMap={usersMap}
-                  onMentionPress={onMentionPress}
-                  onHashtagPress={onHashtagPress}
-                  onCopyCode={onCopyCode}
-                  onTimecodePress={onTimecodePress}
-                />
-              );
-            })}
-          </div>
+          <React.Fragment key={`blk_${bIdx}`}>
+            {block.lines.map((l, lIdx) => renderRichLine(l, `l_${bIdx}_${lIdx}`))}
+          </React.Fragment>
         );
       })}
+
       {firstUrl && (
         <div
-          onClick={(e) => { e.stopPropagation(); desktopBridge.openExternal(firstUrl.raw); }}
+          onClick={(e) => {
+            e.stopPropagation();
+            desktopBridge.openExternal(firstUrl.raw);
+          }}
           style={{
             marginTop: 6,
             paddingLeft: 9,

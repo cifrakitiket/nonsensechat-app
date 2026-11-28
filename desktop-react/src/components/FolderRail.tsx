@@ -26,6 +26,7 @@ import { useApp } from '@/context/AppContext';
 import { FramedAvatar } from './AvatarView';
 import { AppThemeKey, CustomFolder, FolderFilterKey } from '@/types';
 import { LIQUID_THEMES } from '@/theme/liquidGlass';
+import { SmartContextMenu } from './SmartContextMenu';
 
 interface FolderRailProps {
   activeFolder: FolderFilterKey;
@@ -487,17 +488,17 @@ export const FolderRail: React.FC<FolderRailProps> = ({
       )}
 
       {/* Folder Rail Context Menu */}
-      {ctxMenu && (
-        <div className="tg-ctx-backdrop" onClick={() => setCtxMenu(null)}>
-          <div
-            className="tg-ctx-card"
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              left: Math.min(window.innerWidth - 235, ctxMenu.x),
-              top: Math.min(window.innerHeight - 140, ctxMenu.y),
-              background: appTheme.glassStrong,
-            }}
-          >
+      <SmartContextMenu
+        open={!!ctxMenu}
+        x={ctxMenu?.x || 0}
+        y={ctxMenu?.y || 0}
+        placement="row"
+        width={210}
+        background={appTheme.glassStrong}
+        onClose={() => setCtxMenu(null)}
+      >
+        {ctxMenu && (
+          <>
             <button
               type="button"
               className="tg-ctx-row"
@@ -535,9 +536,9 @@ export const FolderRail: React.FC<FolderRailProps> = ({
                 </button>
               </>
             )}
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </SmartContextMenu>
     </>
   );
 };

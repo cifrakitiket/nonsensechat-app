@@ -30,6 +30,7 @@ import {
   Send,
   Smile,
   Trash2,
+  Type,
   Video,
   X,
 } from 'lucide-react';
@@ -46,8 +47,10 @@ import {
   formatDuration,
   formatLastSeen,
   formatTime,
+  stripMarkdownPreview,
   toArray,
 } from '@/utils/formatters';
+import { applyMarkdownFormat, FormatAction } from '@/utils/markdownFormat';
 import { evalInlineMath } from '@/utils/inlineCalc';
 import { FramedAvatar, PrefixBadge, SpecialBadges } from './AvatarView';
 import { FormattedMessageText } from './FormattedMessageText';
@@ -57,6 +60,8 @@ import { PhotoEditorModal, PhotoSendMeta } from './PhotoEditorModal';
 import { AttachSheetModal } from './AttachSheetModal';
 import { LiveGroupCallBanner } from './GroupCallOverlay';
 import { RightDrawerMode } from './RightInfoDrawer';
+import { DockedFormatBar, FloatingSelectionFormatPopup } from './MessageFormatEditor';
+import { createLongPressHandlers, SmartAnchorRect, SmartContextMenu, toAnchorRect } from './SmartContextMenu';
 import { desktopBridge } from '@/services/desktopBridge';
 
 interface ChatWorkspaceProps {
@@ -133,14 +138,27 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [activeTopicId, setActiveTopicId] = useState('all');
 
   const [showEmojiDrawer, setShowEmojiDrawer] = useState(false);
-  const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [attachMenu, setAttachMenu] = useState<{ x: number; y: number; anchorRect?: SmartAnchorRect } | null>(null);
   const [showAttachModal, setShowAttachModal] = useState(false);
   const [photoEditorUrl, setPhotoEditorUrl] = useState('');
   const [showFormatBar, setShowFormatBar] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [msgCtxMenu, setMsgCtxMenu] = useState<{ msg: MessageItem; x: number; y: number } | null>(null);
-  const [sendCtxMenu, setSendCtxMenu] = useState<{ x: number; y: number } | null>(null);
-  const [chatCtxMenu, setChatCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [msgCtxMenu, setMsgCtxMenu] = useState<{
+    msg: MessageItem;
+    x: number;
+    y: number;
+    anchorRect?: SmartAnchorRect;
+    isMe: boolean;
+  } | null>(null);
+  const [sendCtxMenu, setSendCtxMenu] = useState<{ x: number; y: number; anchorRect?: SmartAnchorRect } | null>(null);
+  const [chatCtxMenu, setChatCtxMenu] = useState<{ x: number; y: number; anchorRect?: SmartAnchorRect } | null>(null);
+  const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [selectionPopup, setSelectionPopup] = useState<{ open: boolean; anchorX: number; linkMode: boolean }>({
+    open: false,
+    anchorX: 160,
+    linkMode: false,
+  });
+  const composerBoxRef = useRef<HTMLDivElement | null>(null);
 
   const [forwardMsg, setForwardMsg] = useState<MessageItem | null>(null);
   const [hideFwdAuthor, setHideFwdAuthor] = useState(false);
@@ -188,7 +206,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setSearchOpen(false);
     setSearchQuery('');
     setActiveTopicId('all');
-    setShowAttachMenu(false);
+    setAttachMenu(null);
+    setSelectionPopup({ open: false, anchorX: 160, linkMode: false });
     setText(drafts[chatId] || '');
     inputRef.current?.focus();
 
@@ -349,6 +368,61 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     else remove(ref(rtdb, `typing/${chatId}/${me.uid}`)).catch(() => {});
   };
 
+  useLayoutEffect(() => {
+    const ta = inputRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(140, Math.max(34, ta.scrollHeight))}px`;
+  }, [text, chatId]);
+
+  const measureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const computeSelectionAnchorX = (ta: HTMLTextAreaElement, start: number, end: number) => {
+    const boxW = composerBoxRef.current?.clientWidth || 420;
+    const mid = Math.round((start + end) / 2);
+    const beforeMid = ta.value.slice(0, mid);
+    const lineStart = beforeMid.lastIndexOf('\n') + 1;
+    const linePrefix = beforeMid.slice(lineStart);
+    if (!measureCanvasRef.current) measureCanvasRef.current = document.createElement('canvas');
+    const ctx = measureCanvasRef.current.getContext('2d');
+    if (ctx) ctx.font = "13.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif";
+    const textPx = ctx ? ctx.measureText(linePrefix).width : linePrefix.length * 7;
+    const rawX = ta.offsetLeft + 6 + (textPx % Math.max(120, ta.clientWidth - 12));
+    return Math.max(155, Math.min(boxW - 155, rawX));
+  };
+
+  const syncComposerSelection = (openOnSelect = true) => {
+    const ta = inputRef.current;
+    if (!ta) return;
+    const start = ta.selectionStart ?? 0;
+    const end = ta.selectionEnd ?? 0;
+    setSelectionRange({ start, end });
+    if (end > start && openOnSelect) {
+      setSelectionPopup((prev) => ({
+        open: true,
+        anchorX: computeSelectionAnchorX(ta, start, end),
+        linkMode: prev.linkMode,
+      }));
+    } else if (start === end && !selectionPopup.linkMode) {
+      setSelectionPopup((prev) => (prev.open ? { ...prev, open: false } : prev));
+    }
+  };
+
+  const applyEditorFormat = (action: FormatAction, linkUrl?: string) => {
+    const ta = inputRef.current;
+    const s = ta?.selectionStart ?? selectionRange.start;
+    const e = ta?.selectionEnd ?? selectionRange.end;
+    const res = applyMarkdownFormat(text, s, e, action, linkUrl);
+    handleTextChange(res.nextText);
+    setSelectionRange({ start: res.nextStart, end: res.nextEnd });
+    setSelectionPopup((prev) => ({ ...prev, linkMode: false, open: res.nextEnd > res.nextStart && prev.open }));
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(res.nextStart, res.nextEnd);
+    });
+  };
+
   const handleTextChange = (val: string) => {
     setText(val);
     if (chatId) setDraft(chatId, val);
@@ -411,7 +485,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     if (silent) payload.silent = true;
     setText('');
     setShowEmojiDrawer(false);
-    const cleanPreview = clean.replace(/\[ce:[^\]]+\]/g, '🎨');
+    const cleanPreview = stripMarkdownPreview(clean).replace(/\[ce:[^\]]+\]/g, '🎨');
     await pushChatMessage(payload, effectEmoji ? `${effectEmoji} ${cleanPreview}` : silent ? `🔇 ${cleanPreview}` : cleanPreview, silent);
 
     if (isAiHub) {
@@ -697,7 +771,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </button>
           <button
             type="button"
-            onClick={(e) => setChatCtxMenu({ x: e.clientX, y: e.clientY })}
+            onClick={(e) => setChatCtxMenu({ x: e.clientX, y: e.clientY, anchorRect: toAnchorRect(e.currentTarget) })}
             className="tg-icon-btn"
             title="Ещё"
             style={{ color: appTheme.textSub }}
@@ -850,8 +924,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  setMsgCtxMenu({ msg, x: e.clientX, y: e.clientY });
+                  const bubbleEl = e.currentTarget.querySelector<HTMLElement>('[data-msg-bubble]') || e.currentTarget;
+                  setMsgCtxMenu({ msg, x: e.clientX, y: e.clientY, anchorRect: toAnchorRect(bubbleEl), isMe });
                 }}
+                {...createLongPressHandlers((cx, cy, host) => {
+                  const bubbleEl = host.querySelector<HTMLElement>('[data-msg-bubble]') || host;
+                  setMsgCtxMenu({ msg, x: cx, y: cy, anchorRect: toAnchorRect(bubbleEl), isMe });
+                })}
                 className={highlightMsgId === msg.id ? 'tg-msg-highlight' : undefined}
                 style={{
                   display: 'flex',
@@ -876,7 +955,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 )}
 
                 {msg.type === 'sticker' && msg.stickerUrl ? (
-                  <div style={{ maxWidth: 180 }}>
+                  <div
+                    data-msg-bubble={msg.id}
+                    style={{
+                      maxWidth: 180,
+                      borderRadius: 12,
+                      boxShadow:
+                        msgCtxMenu?.msg.id === msg.id
+                          ? `0 0 0 1.5px ${appTheme.accent}, 0 8px 24px rgba(0,0,0,0.34)`
+                          : 'none',
+                      transition: 'box-shadow 0.14s ease',
+                    }}
+                  >
                     <img
                       src={msg.stickerUrl}
                       alt=""
@@ -887,13 +977,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   </div>
                 ) : (
                   <div
+                    data-msg-bubble={msg.id}
                     style={{
                       maxWidth: 520,
                       minWidth: 90,
                       padding: '7px 11px 6px',
                       borderRadius: isMe ? '12px 12px 4px 12px' : '12px 12px 12px 4px',
                       background: isMe ? appTheme.bubbleOut : appTheme.bubbleIn,
-                      boxShadow: '0 1px 2px rgba(0,0,0,0.22)',
+                      boxShadow:
+                        msgCtxMenu?.msg.id === msg.id
+                          ? `0 0 0 1.5px ${appTheme.accent}, 0 8px 26px rgba(0,0,0,0.38)`
+                          : '0 1px 2px rgba(0,0,0,0.22)',
+                      transition: 'box-shadow 0.14s ease',
                     }}
                   >
                     {/* Author name ONLY inside groups or AI Hub (like Telegram Desktop) */}
@@ -1291,69 +1386,142 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Optional Formatting Bar */}
+      {/* Docked Telegram Mini Text Editor */}
       {showFormatBar && (
-        <div style={{ padding: '5px 14px', background: appTheme.glass, borderTop: `1px solid ${appTheme.border}`, display: 'flex', gap: 6 }}>
-          {[{ l: 'B', w: '**' }, { l: 'I', w: '*' }, { l: 'S', w: '~~' }, { l: 'Code', w: '`' }, { l: 'Спойлер', w: '||' }].map((f) => (
-            <button key={f.l} type="button" onClick={() => handleTextChange(`${text}${f.w}текст${f.w}`)} style={{ padding: '2px 8px', borderRadius: 6, border: 'none', background: 'rgba(255,255,255,0.08)', color: appTheme.text, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
-              {f.l}
-            </button>
-          ))}
-        </div>
+        <DockedFormatBar
+          text={text}
+          selStart={selectionRange.start}
+          selEnd={selectionRange.end}
+          onApplyFormat={applyEditorFormat}
+          onClose={() => setShowFormatBar(false)}
+          appTheme={appTheme}
+        />
       )}
 
       {/* Clean Minimalist Telegram Desktop Input Bar */}
-      <div style={{ padding: '6px 10px', background: appTheme.glass, borderTop: `1px solid ${appTheme.border}`, display: 'flex', alignItems: 'flex-end', gap: 6, position: 'relative' }}>
+      <div
+        ref={composerBoxRef}
+        style={{
+          padding: '6px 10px',
+          background: appTheme.glass,
+          borderTop: `1px solid ${appTheme.border}`,
+          display: 'flex',
+          alignItems: 'flex-end',
+          gap: 6,
+          position: 'relative',
+        }}
+      >
+        <FloatingSelectionFormatPopup
+          visible={selectionPopup.open}
+          text={text}
+          selStart={selectionRange.start}
+          selEnd={selectionRange.end}
+          anchorX={selectionPopup.anchorX}
+          linkMode={selectionPopup.linkMode}
+          onSetLinkMode={(open) => setSelectionPopup((p) => ({ ...p, linkMode: open }))}
+          onApplyFormat={applyEditorFormat}
+          onClose={() => setSelectionPopup((p) => ({ ...p, open: false, linkMode: false }))}
+          appTheme={appTheme}
+        />
+
         <button
           type="button"
-          onClick={() => setShowAttachMenu((v) => !v)}
+          onClick={(e) => {
+            if (attachMenu) setAttachMenu(null);
+            else setAttachMenu({ x: e.clientX, y: e.clientY, anchorRect: toAnchorRect(e.currentTarget) });
+          }}
           className="tg-icon-btn"
           title="Прикрепить"
-          style={{ color: showAttachMenu ? appTheme.accent : appTheme.textSub }}
+          style={{ color: attachMenu ? appTheme.accent : appTheme.textSub }}
         >
           <Paperclip size={19} />
         </button>
 
-        {/* Clean Attach Popover above Paperclip (replaces Scissors + clutter buttons!) */}
-        {showAttachMenu && (
-          <div className="tg-ctx-backdrop" onClick={() => setShowAttachMenu(false)}>
-            <div
-              className="tg-ctx-card"
-              onClick={(e) => e.stopPropagation()}
-              style={{ left: 76, bottom: 52, width: 215, background: appTheme.glassStrong }}
-            >
-              <button
-                type="button"
-                className="tg-ctx-row"
-                style={{ color: appTheme.text }}
-                onClick={() => { setShowAttachMenu(false); setShowAttachModal(true); }}
-              >
-                <FileText size={15} color={appTheme.accent} /> Фото, Файл, Опрос...
-              </button>
-              <button
-                type="button"
-                className="tg-ctx-row"
-                style={{ color: appTheme.text }}
-                onClick={async () => {
-                  setShowAttachMenu(false);
-                  const shot = await desktopBridge.captureScreenshot(true);
-                  if (shot?.dataUrl) setPhotoEditorUrl(shot.dataUrl);
-                  else showToast('Скриншот', 'Доступно в ПК-клиенте', 'info');
-                }}
-              >
-                <Camera size={15} color={appTheme.accent} /> Снимок экрана
-              </button>
-            </div>
-          </div>
-        )}
+        <SmartContextMenu
+          open={!!attachMenu}
+          x={attachMenu?.x || 0}
+          y={attachMenu?.y || 0}
+          anchorRect={attachMenu?.anchorRect}
+          placement="popover-above"
+          gap={8}
+          width={215}
+          background={appTheme.glassStrong}
+          onClose={() => setAttachMenu(null)}
+        >
+          <button
+            type="button"
+            className="tg-ctx-row"
+            style={{ color: appTheme.text }}
+            onClick={() => { setAttachMenu(null); setShowAttachModal(true); }}
+          >
+            <FileText size={15} color={appTheme.accent} /> Фото, Файл, Опрос...
+          </button>
+          <button
+            type="button"
+            className="tg-ctx-row"
+            style={{ color: appTheme.text }}
+            onClick={async () => {
+              setAttachMenu(null);
+              const shot = await desktopBridge.captureScreenshot(true);
+              if (shot?.dataUrl) setPhotoEditorUrl(shot.dataUrl);
+              else showToast('Скриншот', 'Доступно в ПК-клиенте', 'info');
+            }}
+          >
+            <Camera size={15} color={appTheme.accent} /> Снимок экрана
+          </button>
+        </SmartContextMenu>
 
         <textarea
           ref={inputRef}
           rows={1}
           value={text}
           onPaste={handlePaste}
-          onChange={(e) => handleTextChange(e.target.value)}
+          onSelect={() => syncComposerSelection(true)}
+          onMouseUp={() => syncComposerSelection(true)}
+          onKeyUp={() => syncComposerSelection(true)}
+          onBlur={(e) => {
+            if (!composerBoxRef.current?.contains(e.relatedTarget as Node)) {
+              setSelectionPopup((p) => (p.open ? { ...p, open: false, linkMode: false } : p));
+            }
+          }}
+          onContextMenu={(e) => {
+            const ta = e.currentTarget;
+            const s = ta.selectionStart ?? 0;
+            const end = ta.selectionEnd ?? 0;
+            if (end > s) {
+              e.preventDefault();
+              e.stopPropagation();
+              setSelectionRange({ start: s, end });
+              setSelectionPopup({ open: true, anchorX: computeSelectionAnchorX(ta, s, end), linkMode: false });
+            }
+          }}
+          onChange={(e) => {
+            handleTextChange(e.target.value);
+            syncComposerSelection(false);
+          }}
           onKeyDown={(e) => {
+            const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+            if (mod) {
+              const code = e.code;
+              if (!e.shiftKey && code === 'KeyB') { e.preventDefault(); applyEditorFormat('bold'); return; }
+              if (!e.shiftKey && code === 'KeyI') { e.preventDefault(); applyEditorFormat('italic'); return; }
+              if (!e.shiftKey && code === 'KeyU') { e.preventDefault(); applyEditorFormat('underline'); return; }
+              if (!e.shiftKey && code === 'KeyK') {
+                e.preventDefault();
+                const ta = e.currentTarget;
+                const s = ta.selectionStart ?? 0;
+                const end = ta.selectionEnd ?? 0;
+                setSelectionRange({ start: s, end });
+                setSelectionPopup({ open: true, anchorX: computeSelectionAnchorX(ta, s, end), linkMode: true });
+                return;
+              }
+              if (e.shiftKey && code === 'KeyX') { e.preventDefault(); applyEditorFormat('strike'); return; }
+              if (e.shiftKey && code === 'KeyP') { e.preventDefault(); applyEditorFormat('spoiler'); return; }
+              if (e.shiftKey && code === 'KeyM') { e.preventDefault(); applyEditorFormat('code'); return; }
+              if (e.shiftKey && (code === 'Period' || e.key === '>' || e.key === '.')) { e.preventDefault(); applyEditorFormat('quote'); return; }
+              if (e.shiftKey && code === 'KeyN') { e.preventDefault(); applyEditorFormat('clear'); return; }
+            }
+
             if (e.key === 'ArrowUp' && !text.trim() && me) {
               const lastMine = [...messages].reverse().find((m) => m.uid === me.uid && m.type === 'text');
               if (lastMine) {
@@ -1368,10 +1536,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 sendTextOrSaveEdit(false);
               }
             } else if (e.key === 'Escape') {
-              setReplyTo(null);
-              setEditingMsg(null);
-              setShowEmojiDrawer(false);
-              setShowAttachMenu(false);
+              if (selectionPopup.open) {
+                setSelectionPopup((p) => ({ ...p, open: false, linkMode: false }));
+              } else {
+                setReplyTo(null);
+                setEditingMsg(null);
+                setShowEmojiDrawer(false);
+                setAttachMenu(null);
+              }
             }
           }}
           placeholder={
@@ -1389,6 +1561,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setShowFormatBar((v) => !v)}
+          className="tg-icon-btn"
+          title="Мини-редактор текста (Ctrl+B / Ctrl+Shift+P спойлер)"
+          style={{ color: showFormatBar ? appTheme.accent : appTheme.textSub }}
+        >
+          <Type size={18} />
+        </button>
+
+        <button
+          type="button"
           onClick={() => setShowEmojiDrawer((v) => !v)}
           className="tg-icon-btn"
           title="Эмодзи, Стикеры, GIF"
@@ -1401,7 +1584,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => sendTextOrSaveEdit(false)}
-            onContextMenu={(e) => { e.preventDefault(); setSendCtxMenu({ x: e.clientX, y: e.clientY }); }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setSendCtxMenu({ x: e.clientX, y: e.clientY, anchorRect: toAnchorRect(e.currentTarget) });
+            }}
             className="tg-icon-btn"
             title="Отправить (ПКМ — отложить / эффекты)"
             style={{ color: appTheme.accent }}
@@ -1456,39 +1642,51 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       {effectBurst.key > 0 && effectBurst.emoji && <div key={effectBurst.key} className="nc-effect-burst">{effectBurst.emoji}</div>}
 
-      {/* Non-dimming Message Context Menu */}
-      {msgCtxMenu && (
-        <div className="tg-ctx-backdrop" onClick={() => setMsgCtxMenu(null)}>
-          <div
-            className="tg-react-pill"
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              left: Math.max(12, Math.min(window.innerWidth - 310, msgCtxMenu.x - 40)),
-              top: Math.max(36, Math.min(window.innerHeight - 360, msgCtxMenu.y - 44)),
-              background: appTheme.glassStrong,
-              display: 'flex', alignItems: 'center', gap: 6,
-            }}
-          >
-            {QUICK_REACTIONS.map((em) => (
-              <button key={em} type="button" onClick={() => { toggleReaction(msgCtxMenu.msg, em); setMsgCtxMenu(null); }} style={{ background: 'transparent', border: 'none', fontSize: 18, cursor: 'pointer' }}>{em}</button>
-            ))}
-            {recentCustomEmojis.slice(0, 4).map((tok) => {
-              const m = tok.match(/^\[ce:([^:\]]+):([^:\]]+)\]$/);
-              const uri = m ? customEmojiMap[`${m[1]}:${m[2]}`] : '';
-              if (!m || !uri) return null;
-              return (
-                <button key={tok} type="button" onClick={() => { toggleReaction(msgCtxMenu.msg, `ce~${m[1]}~${m[2]}`); setMsgCtxMenu(null); }} style={{ background: 'transparent', border: 'none', cursor: 'pointer', display: 'flex' }}>
-                  <img src={uri} alt="" style={{ width: 19, height: 19, borderRadius: 4 }} />
+      {/* Smart Non-dimming Message Context Menu (appears cleanly outside the bubble) */}
+      <SmartContextMenu
+        open={!!msgCtxMenu}
+        x={msgCtxMenu?.x || 0}
+        y={msgCtxMenu?.y || 0}
+        anchorRect={msgCtxMenu?.anchorRect}
+        placement={msgCtxMenu?.isMe ? 'message-out' : 'message-in'}
+        gap={12}
+        width={222}
+        background={appTheme.glassStrong}
+        onClose={() => setMsgCtxMenu(null)}
+        reactionBar={
+          msgCtxMenu ? (
+            <>
+              {QUICK_REACTIONS.map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => { toggleReaction(msgCtxMenu.msg, em); setMsgCtxMenu(null); }}
+                  style={{ background: 'transparent', border: 'none', fontSize: 18, cursor: 'pointer' }}
+                >
+                  {em}
                 </button>
-              );
-            })}
-          </div>
-
-          <div
-            className="tg-ctx-card"
-            onClick={(e) => e.stopPropagation()}
-            style={{ left: Math.min(window.innerWidth - 235, msgCtxMenu.x), top: Math.min(window.innerHeight - 320, msgCtxMenu.y), background: appTheme.glassStrong }}
-          >
+              ))}
+              {recentCustomEmojis.slice(0, 4).map((tok) => {
+                const m = tok.match(/^\[ce:([^:\]]+):([^:\]]+)\]$/);
+                const uri = m ? customEmojiMap[`${m[1]}:${m[2]}`] : '';
+                if (!m || !uri) return null;
+                return (
+                  <button
+                    key={tok}
+                    type="button"
+                    onClick={() => { toggleReaction(msgCtxMenu.msg, `ce~${m[1]}~${m[2]}`); setMsgCtxMenu(null); }}
+                    style={{ background: 'transparent', border: 'none', cursor: 'pointer', display: 'flex' }}
+                  >
+                    <img src={uri} alt="" style={{ width: 19, height: 19, borderRadius: 4 }} />
+                  </button>
+                );
+              })}
+            </>
+          ) : undefined
+        }
+      >
+        {msgCtxMenu && (
+          <>
             <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setReplyTo({ id: msgCtxMenu.msg.id, author: msgCtxMenu.msg.author || 'Пользователь', text: decodeMsgText(msgCtxMenu.msg.text) || 'Медиа' }); setMsgCtxMenu(null); }}>
               <CornerUpRight size={15} /> Ответить
             </button>
@@ -1521,7 +1719,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               onClick={async () => {
                 const m = msgCtxMenu.msg;
                 setMsgCtxMenu(null);
-                const nextPins = [{ id: m.id, text: decodeMsgText(m.text) || 'Медиа', author: m.author || '' }, ...pinnedList.filter((p: any) => p.id !== m.id)].slice(0, 5);
+                const nextPins = [{ id: m.id, text: stripMarkdownPreview(m.text) || 'Медиа', author: m.author || '' }, ...pinnedList.filter((p: any) => p.id !== m.id)].slice(0, 5);
                 await update(ref(rtdb, `chats/${chatId}`), { pinnedMsgs: nextPins, pinnedMsg: nextPins[0] });
               }}
             >
@@ -1540,32 +1738,52 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 <Trash2 size={15} /> Удалить у всех
               </button>
             )}
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </SmartContextMenu>
 
-      {/* Non-dimming Send Options */}
-      {sendCtxMenu && (
-        <div className="tg-ctx-backdrop" onClick={() => setSendCtxMenu(null)}>
-          <div className="tg-react-pill" onClick={(e) => e.stopPropagation()} style={{ right: 16, bottom: 186, background: appTheme.glassStrong, display: 'flex', gap: 6 }}>
-            {['🔥', '🎉', '❤️', '⚡', '💎'].map((ef) => (
-              <button key={ef} type="button" onClick={() => { setSendCtxMenu(null); sendTextOrSaveEdit(false, ef); }} style={{ background: 'transparent', border: 'none', fontSize: 18, cursor: 'pointer' }}>{ef}</button>
-            ))}
-          </div>
-          <div className="tg-ctx-card" onClick={(e) => e.stopPropagation()} style={{ right: 16, bottom: 54, background: appTheme.glassStrong }}>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setSendCtxMenu(null); setShowFormatBar((v) => !v); }}>Форматирование</button>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setSendCtxMenu(null); sendTextOrSaveEdit(true); }}>Без звука</button>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(60 * 1000)}>Отложить (1 мин)</button>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(5 * 60 * 1000)}>Отложить (5 мин)</button>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(30 * 60 * 1000)}>Отложить (30 мин)</button>
-          </div>
-        </div>
-      )}
+      {/* Smart Non-dimming Send Options */}
+      <SmartContextMenu
+        open={!!sendCtxMenu}
+        x={sendCtxMenu?.x || 0}
+        y={sendCtxMenu?.y || 0}
+        anchorRect={sendCtxMenu?.anchorRect}
+        placement="popover-above"
+        gap={8}
+        width={215}
+        background={appTheme.glassStrong}
+        onClose={() => setSendCtxMenu(null)}
+        reactionBar={
+          sendCtxMenu ? (
+            <>
+              {['🔥', '🎉', '❤️', '⚡', '💎'].map((ef) => (
+                <button key={ef} type="button" onClick={() => { setSendCtxMenu(null); sendTextOrSaveEdit(false, ef); }} style={{ background: 'transparent', border: 'none', fontSize: 18, cursor: 'pointer' }}>{ef}</button>
+              ))}
+            </>
+          ) : undefined
+        }
+      >
+        <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setSendCtxMenu(null); setShowFormatBar((v) => !v); }}>Форматирование</button>
+        <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setSendCtxMenu(null); sendTextOrSaveEdit(true); }}>Без звука</button>
+        <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(60 * 1000)}>Отложить (1 мин)</button>
+        <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(5 * 60 * 1000)}>Отложить (5 мин)</button>
+        <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(30 * 60 * 1000)}>Отложить (30 мин)</button>
+      </SmartContextMenu>
 
-      {/* Non-dimming Chat Menu ⋮ */}
-      {chatCtxMenu && (
-        <div className="tg-ctx-backdrop" onClick={() => setChatCtxMenu(null)}>
-          <div className="tg-ctx-card" onClick={(e) => e.stopPropagation()} style={{ right: 14, top: 82, width: 230, background: appTheme.glassStrong }}>
+      {/* Smart Non-dimming Chat Menu ⋮ */}
+      <SmartContextMenu
+        open={!!chatCtxMenu}
+        x={chatCtxMenu?.x || 0}
+        y={chatCtxMenu?.y || 0}
+        anchorRect={chatCtxMenu?.anchorRect}
+        placement="popover-below"
+        gap={8}
+        width={232}
+        background={appTheme.glassStrong}
+        onClose={() => setChatCtxMenu(null)}
+      >
+        {chatCtxMenu && (
+          <>
             {partnerUid && (
               <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setChatCtxMenu(null); startCall({ uid: partnerUid, nick: displayName, avatar: partner?.avatar, isVideo: true, chatId }); }}>
                 <Video size={15} /> Видеозвонок / Экран
@@ -1629,9 +1847,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setChatCtxMenu(null); onOpenAiSettings(); }}>
               Настройки ИИ
             </button>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </SmartContextMenu>
 
       {/* Attach & PhotoEditor & PackPreview */}
       <AttachSheetModal

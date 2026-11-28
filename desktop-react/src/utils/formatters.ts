@@ -24,14 +24,42 @@ export function toMs(ts: any): number {
 
 export function decodeMsgText(raw?: string): string {
   if (!raw) return '';
-  return String(raw)
+  let s = String(raw)
     .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(div|p|blockquote)>/gi, '\n')
+    .replace(/<span[^>]*class=["'][^"']*spoiler[^"']*["'][^>]*>([\s\S]*?)<\/span>/gi, '||$1||')
+    .replace(/<(b|strong)(?:\s+[^>]*)?>([\s\S]*?)<\/\1>/gi, '**$2**')
+    .replace(/<(i|em)(?:\s+[^>]*)?>([\s\S]*?)<\/\1>/gi, '*$2*')
+    .replace(/<u(?:\s+[^>]*)?>([\s\S]*?)<\/u>/gi, '__$1__')
+    .replace(/<(s|del|strike)(?:\s+[^>]*)?>([\s\S]*?)<\/\1>/gi, '~~$2~~')
+    .replace(/<code(?:\s+[^>]*)?>([\s\S]*?)<\/code>/gi, '`$1`')
+    .replace(/<blockquote(?:\s+[^>]*)?>([\s\S]*?)<\/blockquote>/gi, (_, inner) =>
+      String(inner || '')
+        .split('\n')
+        .map((line) => (line.trim() ? `> ${line}` : line))
+        .join('\n')
+    )
+    .replace(/<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)');
+
+  return s
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/g, ' ')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&')
     .trim();
+}
+
+export function stripMarkdownPreview(raw?: string): string {
+  if (!raw) return '';
+  let s = decodeMsgText(raw);
+  s = s.replace(/\|\|([^|\n]+)\|\|/g, (_, inner) => '•'.repeat(Math.max(3, Math.min(8, String(inner).trim().length))));
+  s = s.replace(/```(?:\w+)?\n?([\s\S]*?)```/g, '$1');
+  s = s.replace(/^>\s?/gm, '');
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, '$1');
+  s = s.replace(/(\*\*|__|~~|`)([\s\S]*?)\1/g, '$2');
+  s = s.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '$1');
+  return s.replace(/\s+/g, ' ').trim();
 }
 
 export function formatTime(ms?: number): string {

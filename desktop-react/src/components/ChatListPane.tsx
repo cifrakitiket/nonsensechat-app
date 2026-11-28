@@ -18,9 +18,10 @@ import {
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { ChatItem, FolderFilterKey, UserProfile } from '@/types';
-import { formatChatListTime } from '@/utils/formatters';
+import { formatChatListTime, stripMarkdownPreview } from '@/utils/formatters';
 import { FramedAvatar, SpecialBadges } from './AvatarView';
 import { StoriesBar } from './StoriesBar';
+import { createLongPressHandlers, SmartAnchorRect, SmartContextMenu, toAnchorRect } from './SmartContextMenu';
 import { desktopBridge } from '@/services/desktopBridge';
 import { ref, get, remove, update } from 'firebase/database';
 import { rtdb } from '@/services/firebase';
@@ -78,8 +79,8 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
   });
   const [search, setSearch] = useState('');
   const [vaultUnlocked, setVaultUnlocked] = useState(false);
-  const [ctxMenu, setCtxMenu] = useState<{ chat: ChatItem; x: number; y: number } | null>(null);
-  const [folderPickerChat, setFolderPickerChat] = useState<ChatItem | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ chat: ChatItem; x: number; y: number; anchorRect?: SmartAnchorRect } | null>(null);
+  const [folderPickerChat, setFolderPickerChat] = useState<{ chat: ChatItem; x: number; y: number } | null>(null);
   const draggingRef = useRef(false);
 
   const onStartResize = (e: React.MouseEvent) => {
@@ -322,8 +323,8 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
           const unread = c.unread || (markedUnreadIds.includes(c.id) ? 1 : 0);
           const draft = drafts[c.id];
           const preview = draft
-            ? draft
-            : String(c.lastMsg || '').replace(/<[^>]+>/g, '').replace(/\[ce:[^\]]+\]/g, '🎨').trim() || '';
+            ? stripMarkdownPreview(draft)
+            : stripMarkdownPreview(String(c.lastMsg || '')).replace(/\[ce:[^\]]+\]/g, '🎨').trim() || '';
 
           return (
             <div
@@ -331,8 +332,11 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
               onClick={() => setActiveChatId(c.id)}
               onContextMenu={(e) => {
                 e.preventDefault();
-                setCtxMenu({ chat: c, x: e.clientX, y: e.clientY });
+                setCtxMenu({ chat: c, x: e.clientX, y: e.clientY, anchorRect: toAnchorRect(e.currentTarget) });
               }}
+              {...createLongPressHandlers((cx, cy, host) => {
+                setCtxMenu({ chat: c, x: cx, y: cy, anchorRect: toAnchorRect(host) });
+              })}
               className={!active ? 'tg-list-row' : undefined}
               style={{
                 display: 'flex',
@@ -341,7 +345,7 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
                 padding: '8px 8px',
                 borderRadius: 10,
                 cursor: 'pointer',
-                background: active ? appTheme.activeRow : 'transparent',
+                background: active ? appTheme.activeRow : ctxMenu?.chat.id === c.id ? 'rgba(106,179,243,0.12)' : 'transparent',
                 marginBottom: 1,
               }}
             >
@@ -429,17 +433,18 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
       />
 
       {/* Compact Non-Dimming Telegram Context Menu */}
-      {ctxMenu && (
-        <div className="tg-ctx-backdrop" onClick={() => setCtxMenu(null)}>
-          <div
-            className="tg-ctx-card"
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              left: Math.min(window.innerWidth - 235, ctxMenu.x),
-              top: Math.min(window.innerHeight - 330, ctxMenu.y),
-              background: appTheme.glassStrong,
-            }}
-          >
+      <SmartContextMenu
+        open={!!ctxMenu}
+        x={ctxMenu?.x || 0}
+        y={ctxMenu?.y || 0}
+        anchorRect={ctxMenu?.anchorRect}
+        placement="row"
+        width={220}
+        background={appTheme.glassStrong}
+        onClose={() => setCtxMenu(null)}
+      >
+        {ctxMenu && (
+          <>
             <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { togglePinChat(ctxMenu.chat.id); setCtxMenu(null); }}>
               <Pin size={15} /> {pinnedChatIds.includes(ctxMenu.chat.id) ? 'Открепить' : 'Закрепить'}
             </button>
@@ -454,7 +459,16 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
               <MailOpen size={15} /> Непрочитанным
             </button>
             {customFolders.length > 0 && (
-              <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setFolderPickerChat(ctxMenu.chat); setCtxMenu(null); }}>
+              <button
+                type="button"
+                className="tg-ctx-row"
+                style={{ color: appTheme.text }}
+                onClick={() => {
+                  const target = ctxMenu;
+                  setCtxMenu(null);
+                  setFolderPickerChat({ chat: target.chat, x: target.x, y: target.y });
+                }}
+              >
                 <FolderPlus size={15} /> В папку...
               </button>
             )}
@@ -489,37 +503,38 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
                 <Trash2 size={15} /> {ctxMenu.chat.type === 'dm' ? 'Удалить чат' : 'Покинуть'}
               </button>
             )}
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </SmartContextMenu>
 
       {/* Folder Picker Mini Menu */}
-      {folderPickerChat && (
-        <div className="tg-ctx-backdrop" onClick={() => setFolderPickerChat(null)}>
-          <div
-            className="tg-ctx-card"
-            onClick={(e) => e.stopPropagation()}
-            style={{ left: '50%', top: '40%', transform: 'translate(-50%, -50%)', background: appTheme.glassStrong }}
-          >
-            {customFolders.map((cf) => {
-              const inc = cf.chatIds.includes(folderPickerChat.id);
-              return (
-                <button
-                  type="button"
-                  key={cf.id}
-                  className="tg-ctx-row"
-                  style={{ color: inc ? appTheme.accent : appTheme.text }}
-                  onClick={() => toggleChatInFolder(cf.id, folderPickerChat.id)}
-                >
-                  <span>{cf.icon || '📁'}</span>
-                  <span style={{ flex: 1 }}>{cf.name}</span>
-                  {inc && <Check size={14} />}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      <SmartContextMenu
+        open={!!folderPickerChat}
+        x={folderPickerChat?.x || 0}
+        y={folderPickerChat?.y || 0}
+        placement="row"
+        width={215}
+        background={appTheme.glassStrong}
+        onClose={() => setFolderPickerChat(null)}
+      >
+        {folderPickerChat &&
+          customFolders.map((cf) => {
+            const inc = cf.chatIds.includes(folderPickerChat.chat.id);
+            return (
+              <button
+                type="button"
+                key={cf.id}
+                className="tg-ctx-row"
+                style={{ color: inc ? appTheme.accent : appTheme.text }}
+                onClick={() => toggleChatInFolder(cf.id, folderPickerChat.chat.id)}
+              >
+                <span>{cf.icon || '📁'}</span>
+                <span style={{ flex: 1 }}>{cf.name}</span>
+                {inc && <Check size={14} />}
+              </button>
+            );
+          })}
+      </SmartContextMenu>
     </div>
   );
 };
