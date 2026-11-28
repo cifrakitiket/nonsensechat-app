@@ -32,12 +32,12 @@ const DesktopShell: React.FC = () => {
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [showNewChat, setShowNewChat] = useState(false);
   const [showStore, setShowStore] = useState(false);
+  const [showCreateStory, setShowCreateStory] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'profile' | 'pc' | 'ai' | 'privacy' | null>(null);
   const [profileTarget, setProfileTarget] = useState<UserProfile | null>(null);
   const [folderModal, setFolderModal] = useState<{ open: boolean; edit?: CustomFolder | null }>({ open: false, edit: null });
   const [lightboxUrl, setLightboxUrl] = useState('');
 
-  // Ctrl+K shortcut listener from Electron + browser keydown
   useEffect(() => {
     const offShortcut = desktopBridge.onShortcut((ev) => {
       if (ev.action === 'global-search') setShowGlobalSearch(true);
@@ -67,8 +67,9 @@ const DesktopShell: React.FC = () => {
     <div
       className="nc-shell"
       style={{
-        background: `radial-gradient(circle at 15% 15%, ${appTheme.orb1}, transparent 45%), radial-gradient(circle at 85% 85%, ${appTheme.orb2}, transparent 45%), ${appTheme.canvas}`,
+        background: appTheme.canvas,
         color: appTheme.text,
+        ['--tg-hover' as any]: appTheme.hoverBg,
       }}
     >
       <TitleBar
@@ -77,8 +78,8 @@ const DesktopShell: React.FC = () => {
       />
 
       {loadingAuth ? (
-        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, color: appTheme.textSub }}>
-          Подключение к NonsenseChat Desktop...
+        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13.5, color: appTheme.textSub }}>
+          Подключение...
         </div>
       ) : !authUser ? (
         <AuthScreen />
@@ -90,9 +91,10 @@ const DesktopShell: React.FC = () => {
             activeNavSection={activeNavSection}
             onSelectNavSection={setActiveNavSection}
             onOpenStore={() => setShowStore(true)}
-            onOpenSettings={() => setSettingsTab('profile')}
-            onOpenAccounts={() => setSettingsTab('privacy')}
+            onOpenSettings={(tab) => setSettingsTab(tab || 'profile')}
+            onOpenNewChat={() => setShowNewChat(true)}
             onOpenCreateFolder={(edit) => setFolderModal({ open: true, edit: edit || null })}
+            onOpenCreateStory={() => setShowCreateStory(true)}
           />
 
           {activeNavSection === 'calls' ? (
@@ -101,8 +103,11 @@ const DesktopShell: React.FC = () => {
             <>
               <ChatListPane
                 activeFolder={activeFolder}
+                onSelectFolder={setActiveFolder}
                 onOpenNewChatModal={() => setShowNewChat(true)}
                 onOpenUserProfile={(u) => setProfileTarget(u)}
+                externalCreateStory={showCreateStory}
+                onCloseExternalCreateStory={() => setShowCreateStory(false)}
               />
 
               <ChatWorkspace
@@ -133,7 +138,6 @@ const DesktopShell: React.FC = () => {
         </div>
       )}
 
-      {/* Global Overlays */}
       <WebRTCCallOverlay />
       <GlobalSearchModal visible={showGlobalSearch} onClose={() => setShowGlobalSearch(false)} />
       <NewChatModal visible={showNewChat} onClose={() => setShowNewChat(false)} />
@@ -144,26 +148,24 @@ const DesktopShell: React.FC = () => {
       <MediaLightbox url={lightboxUrl} onClose={() => setLightboxUrl('')} />
       <PinLockOverlay />
 
-      {/* Toast Notification Host */}
       {toastState && (
         <div
           style={{
-            position: 'fixed', top: 44, right: 20, zIndex: 1800, maxWidth: 340,
+            position: 'fixed', top: 42, right: 18, zIndex: 1800, maxWidth: 320,
             background: appTheme.glassStrong,
-            border: `1px solid ${toastState.type === 'error' ? '#ef4444' : toastState.type === 'success' ? '#22c55e' : appTheme.accent}`,
-            borderRadius: 14, padding: '10px 14px', boxShadow: '0 14px 36px rgba(0,0,0,0.45)',
+            border: `1px solid ${toastState.type === 'error' ? '#ef4444' : toastState.type === 'success' ? appTheme.accent : appTheme.border}`,
+            borderRadius: 12, padding: '9px 13px', boxShadow: '0 8px 28px rgba(0,0,0,0.42)',
           }}
         >
-          <div style={{ color: appTheme.text, fontWeight: 800, fontSize: 13 }}>{toastState.title}</div>
+          <div style={{ color: appTheme.text, fontWeight: 600, fontSize: 13 }}>{toastState.title}</div>
           {toastState.body && <div style={{ color: appTheme.textSub, fontSize: 12, marginTop: 2 }}>{toastState.body}</div>}
         </div>
       )}
 
-      {/* Dialog Host */}
       {dialogState && (
-        <div onClick={dismissDialog} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 1900, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <div onClick={(e) => e.stopPropagation()} style={{ width: 400, maxWidth: '90vw', background: appTheme.glassStrong, borderRadius: 18, padding: 18, border: `1px solid ${appTheme.border}` }}>
-            <div style={{ color: appTheme.text, fontWeight: 800, fontSize: 15, marginBottom: 8 }}>{dialogState.title}</div>
+        <div onClick={dismissDialog} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 1900, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ width: 390, maxWidth: '90vw', background: appTheme.glassStrong, borderRadius: 14, padding: 18, border: `1px solid ${appTheme.border}` }}>
+            <div style={{ color: appTheme.text, fontWeight: 700, fontSize: 15, marginBottom: 8 }}>{dialogState.title}</div>
             {dialogState.message && <div style={{ color: appTheme.textSub, fontSize: 13, whiteSpace: 'pre-wrap', maxHeight: 300, overflowY: 'auto', marginBottom: 14 }}>{dialogState.message}</div>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               {(dialogState.buttons || []).map((b, i) => (
@@ -171,7 +173,7 @@ const DesktopShell: React.FC = () => {
                   key={i}
                   type="button"
                   onClick={() => { b.onPress?.(); dismissDialog(); }}
-                  style={{ padding: '7px 14px', borderRadius: 9, border: 'none', background: b.style === 'destructive' ? '#ef4444' : appTheme.accent, color: b.style === 'destructive' ? '#fff' : '#000', fontWeight: 800, cursor: 'pointer' }}
+                  style={{ padding: '7px 14px', borderRadius: 8, border: 'none', background: b.style === 'destructive' ? '#ef4444' : appTheme.accent, color: b.style === 'destructive' ? '#fff' : '#0e1621', fontWeight: 700, cursor: 'pointer' }}
                 >
                   {b.text}
                 </button>

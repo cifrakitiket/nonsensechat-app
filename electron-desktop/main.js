@@ -66,34 +66,34 @@ let screenProtectionEnabled = false;
 const PORT = 8787;
 const HOST = '127.0.0.1';
 
-// Liquid Glass Themes synchronized with Android 3.0 & Desktop React UI
+// Themes synchronized with Telegram Desktop Minimalist UI
 const THEME_CONFIG = {
   dark: {
-    overlayColor: '#090f1d',
-    symbolColor: '#94a3b8',
-    bgColor: '#050914',
-    borderColor: '#60a5fa',
+    overlayColor: '#0e1621',
+    symbolColor: '#7f91a4',
+    bgColor: '#0e1621',
+    borderColor: '#101921',
     isDark: true
   },
   midnight: {
-    overlayColor: '#120a24',
-    symbolColor: '#c4b5fd',
-    bgColor: '#090514',
-    borderColor: '#c084fc',
+    overlayColor: '#0c0c10',
+    symbolColor: '#8e8ea4',
+    bgColor: '#0f0f14',
+    borderColor: '#111118',
     isDark: true
   },
   'coffee-dark': {
-    overlayColor: '#1b110b',
-    symbolColor: '#d6b49a',
-    bgColor: '#120b07',
-    borderColor: '#f59e0b',
+    overlayColor: '#110c08',
+    symbolColor: '#a68c79',
+    bgColor: '#140e0a',
+    borderColor: '#120c08',
     isDark: true
   },
   moss: {
-    overlayColor: '#0a1810',
-    symbolColor: '#86efac',
-    bgColor: '#06110b',
-    borderColor: '#34d399',
+    overlayColor: '#09110d',
+    symbolColor: '#7ea892',
+    bgColor: '#0b1410',
+    borderColor: '#0a120e',
     isDark: true
   }
 };
@@ -459,7 +459,7 @@ function createWindow() {
     titleBarOverlay: {
       color: themeCfg.overlayColor,
       symbolColor: themeCfg.symbolColor,
-      height: 32
+      height: 30
     },
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -733,7 +733,7 @@ ipcMain.on('theme-changed', (_event, themeName) => {
       mainWindow.setTitleBarOverlay({
         color: cfg.overlayColor,
         symbolColor: cfg.symbolColor,
-        height: 32
+        height: 30
       });
       mainWindow.setBackgroundColor(cfg.bgColor);
       syncCppWindowChrome();

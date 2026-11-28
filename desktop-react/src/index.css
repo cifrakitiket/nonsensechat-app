@@ -9,7 +9,7 @@ html, body, #root {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', Roboto, sans-serif;
   user-select: none;
 }
 
@@ -22,39 +22,38 @@ button, input, textarea, select {
   user-select: text;
 }
 
-/* Custom thin Telegram Desktop scrollbars */
+/* Authentic thin Telegram Desktop scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(127, 145, 164, 0.24);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.28);
+  background: rgba(127, 145, 164, 0.45);
 }
 
-/* Frameless Electron Drag Bar */
+/* Subtle Telegram Desktop Drag Bar */
 .nc-titlebar {
-  height: 32px;
-  min-height: 32px;
+  height: 30px;
+  min-height: 30px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 144px 0 12px;
   -webkit-app-region: drag;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.25);
   z-index: 50;
 }
 .nc-nodrag {
   -webkit-app-region: no-drag;
 }
 
-/* Telegram Desktop 3-Column Layout */
 .nc-shell {
   width: 100%;
   height: 100%;
@@ -71,30 +70,53 @@ button, input, textarea, select {
   position: relative;
 }
 
+/* Hover transitions in TDesktop style */
+.tg-list-row {
+  transition: background-color 0.1s ease;
+}
+.tg-list-row:hover {
+  background-color: var(--tg-hover, #202b36);
+}
+.tg-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.12s ease;
+}
+.tg-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
 /* Avatar Frames */
 @keyframes pulseNeon {
-  0%, 100% { box-shadow: 0 0 0 2px #00f2fe, 0 0 10px rgba(0, 242, 254, 0.55); }
-  50% { box-shadow: 0 0 0 2px #ec4899, 0 0 14px rgba(236, 72, 153, 0.65); }
+  0%, 100% { box-shadow: 0 0 0 2px #00f2fe, 0 0 8px rgba(0, 242, 254, 0.45); }
+  50% { box-shadow: 0 0 0 2px #ec4899, 0 0 11px rgba(236, 72, 153, 0.55); }
 }
 @keyframes spinRainbow {
   0% { filter: hue-rotate(0deg); }
   100% { filter: hue-rotate(360deg); }
 }
 .frame-gold {
-  box-shadow: 0 0 0 2px #ffd700, 0 0 12px rgba(245, 158, 11, 0.5);
+  box-shadow: 0 0 0 2px #ffd700, 0 0 8px rgba(245, 158, 11, 0.4);
 }
 .frame-neon {
   animation: pulseNeon 2.6s ease-in-out infinite;
 }
 .frame-fire {
-  box-shadow: 0 0 0 2px #f97316, 0 0 12px rgba(239, 68, 68, 0.6);
+  box-shadow: 0 0 0 2px #f97316, 0 0 8px rgba(239, 68, 68, 0.45);
 }
 .frame-rainbow {
-  box-shadow: 0 0 0 2.5px #8b5cf6, 0 0 14px rgba(16, 185, 129, 0.55);
+  box-shadow: 0 0 0 2px #8b5cf6, 0 0 10px rgba(16, 185, 129, 0.45);
   animation: spinRainbow 4s linear infinite;
 }
 
-/* Transparent Backdrop Compact Telegram Context Menu */
+/* Transparent Backdrop Compact Telegram Desktop Context Menu */
 .tg-ctx-backdrop {
   position: fixed;
   inset: 0;
@@ -103,21 +125,21 @@ button, input, textarea, select {
 }
 .tg-ctx-card {
   position: fixed;
-  width: 238px;
-  border-radius: 16px;
+  width: 224px;
+  border-radius: 12px;
   padding: 5px;
-  backdrop-filter: blur(22px) saturate(160%);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.12);
-  animation: popScale 0.12s ease-out;
+  backdrop-filter: blur(20px);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  animation: popScale 0.1s ease-out;
   z-index: 1201;
 }
 .tg-react-pill {
   position: fixed;
   border-radius: 999px;
-  padding: 5px 10px;
-  backdrop-filter: blur(22px) saturate(160%);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.13);
-  animation: popScale 0.12s ease-out;
+  padding: 4px 9px;
+  backdrop-filter: blur(20px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  animation: popScale 0.1s ease-out;
   z-index: 1202;
 }
 .tg-ctx-row {
@@ -125,22 +147,31 @@ button, input, textarea, select {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 11px;
+  padding: 7px 10px;
   border: none;
   background: transparent;
-  border-radius: 10px;
+  border-radius: 8px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   text-align: left;
-  transition: background 0.12s ease;
+  transition: background-color 0.1s ease;
 }
 .tg-ctx-row:hover {
-  background: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* Left Telegram Slide-in Navigation Drawer */
+@keyframes slideInLeft {
+  from { transform: translateX(-100%); opacity: 0.7; }
+  to { transform: translateX(0); opacity: 1; }
+}
+.tg-drawer-panel {
+  animation: slideInLeft 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes popScale {
-  from { opacity: 0; transform: scale(0.94); }
+  from { opacity: 0; transform: scale(0.95); }
   to { opacity: 1; transform: scale(1); }
 }
 
@@ -159,33 +190,28 @@ button, input, textarea, select {
   animation: effectPop 1.3s ease-out forwards;
 }
 
-/* Chat Wallpapers */
+/* Subtle Telegram Desktop Tiled Doodle Wallpaper */
 .wp-stars {
-  background-image:
-    radial-gradient(1.5px 1.5px at 20% 25%, rgba(255,255,255,0.22), transparent),
-    radial-gradient(1.5px 1.5px at 72% 18%, rgba(255,255,255,0.18), transparent),
-    radial-gradient(2px 2px at 45% 65%, rgba(96,165,250,0.25), transparent),
-    radial-gradient(1.5px 1.5px at 85% 78%, rgba(255,255,255,0.20), transparent),
-    radial-gradient(1.2px 1.2px at 14% 82%, rgba(192,132,252,0.22), transparent);
-  background-size: 240px 240px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cg fill='none' stroke='rgba(255,255,255,0.035)' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M24 30l4-9 4 9-9-4h10z'/%3E%3Ccircle cx='86' cy='28' r='8'/%3E%3Cpath d='M125 22c6 0 10 4 10 9s-5 9-10 9c-4 0-7-2-9-5'/%3E%3Cpath d='M36 90c-6-6-12-2-12 4 0 8 12 14 12 14s12-6 12-14c0-6-6-10-12-4z'/%3E%3Cpath d='M92 78l14 6-6 14-14-6z'/%3E%3Cpath d='M132 108c0-6 5-11 11-11s11 5 11 11-5 11-11 11h-11z'/%3E%3Cpath d='M42 138l8-14 8 14z'/%3E%3Ccircle cx='100' cy='136' r='5'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 160px 160px;
 }
 .wp-bubbles {
   background-image:
-    radial-gradient(160px 160px at 20% 20%, rgba(96,165,250,0.09), transparent),
-    radial-gradient(220px 220px at 80% 70%, rgba(168,85,247,0.09), transparent);
+    radial-gradient(180px 180px at 22% 24%, rgba(106,179,243,0.06), transparent),
+    radial-gradient(240px 240px at 78% 72%, rgba(82,136,193,0.06), transparent);
 }
 .wp-mesh {
   background-image:
-    linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px);
+    linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px);
   background-size: 28px 28px;
 }
 .wp-grid {
-  background-image: radial-gradient(rgba(255,255,255,0.09) 1px, transparent 1px);
+  background-image: radial-gradient(rgba(255,255,255,0.06) 1px, transparent 1px);
   background-size: 20px 20px;
 }
 .wp-aurora {
   background-image:
-    radial-gradient(ellipse at top right, rgba(16,185,129,0.14), transparent 55%),
-    radial-gradient(ellipse at bottom left, rgba(59,130,246,0.14), transparent 55%);
+    radial-gradient(ellipse at top right, rgba(82,136,193,0.10), transparent 60%),
+    radial-gradient(ellipse at bottom left, rgba(43,82,120,0.12), transparent 60%);
 }

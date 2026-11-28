@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onValue, push, ref, remove, set, update } from 'firebase/database';
 import {
-  ArrowUp,
+  Camera,
   Check,
   CheckCheck,
   CheckSquare,
@@ -13,14 +13,11 @@ import {
   Eye,
   EyeOff,
   FileText,
-  FolderArchive,
   Forward,
-  Globe,
-  Image as ImageIcon,
   Languages,
-  Lock,
   Mic,
   MoreVertical,
+  PanelRight,
   Paperclip,
   Pause,
   Phone,
@@ -30,10 +27,7 @@ import {
   Search,
   Send,
   Smile,
-  Sparkles,
-  Square,
   Trash2,
-  Users,
   Video,
   X,
 } from 'lucide-react';
@@ -124,15 +118,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  // Search inside chat
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activePinIdx, setActivePinIdx] = useState(0);
   const [activeTopicId, setActiveTopicId] = useState('all');
-  const [savedTagFilter, setSavedTagFilter] = useState('all');
 
-  // Popovers & Context Menus (all non-dimming Telegram style)
   const [showEmojiDrawer, setShowEmojiDrawer] = useState(false);
+  const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showAttachModal, setShowAttachModal] = useState(false);
   const [photoEditorUrl, setPhotoEditorUrl] = useState('');
   const [showFormatBar, setShowFormatBar] = useState(false);
@@ -141,7 +133,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [sendCtxMenu, setSendCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [chatCtxMenu, setChatCtxMenu] = useState<{ x: number; y: number } | null>(null);
 
-  // Extras
   const [forwardMsg, setForwardMsg] = useState<MessageItem | null>(null);
   const [hideFwdAuthor, setHideFwdAuthor] = useState(false);
   const [quoteModalMsg, setQuoteModalMsg] = useState<MessageItem | null>(null);
@@ -154,12 +145,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [transcriptsMap, setTranscriptsMap] = useState<Record<string, string>>({});
   const [previewStickerUrl, setPreviewStickerUrl] = useState('');
   const [previewEmojiPackId, setPreviewEmojiPackId] = useState('');
-  const [channelPaidCost, setChannelPaidCost] = useState(0);
-  const [channelAuthorSig, setChannelAuthorSig] = useState(false);
   const [effectBurst, setEffectBurst] = useState<{ key: number; emoji: string }>({ key: 0, emoji: '' });
   const [aiGenerating, setAiGenerating] = useState(false);
 
-  // Voice recording state
   const [isRecording, setIsRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
@@ -170,7 +158,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const typingTimeoutRef = useRef<any>(null);
 
-  // Sync draft when switching chats
   useEffect(() => {
     if (!chatId) return;
     setReplyTo(null);
@@ -180,6 +167,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setSearchOpen(false);
     setSearchQuery('');
     setActiveTopicId('all');
+    setShowAttachMenu(false);
     setText(drafts[chatId] || '');
     inputRef.current?.focus();
 
@@ -192,9 +180,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       setMessages(list);
       onMessagesChange(list);
       desktopBridge.cacheMessages(chatId, list);
-      if (me?.uid) {
-        update(ref(rtdb, `chats/${chatId}/lastReadAt`), { [me.uid]: Date.now() }).catch(() => {});
-      }
+      if (me?.uid) update(ref(rtdb, `chats/${chatId}/lastReadAt`), { [me.uid]: Date.now() }).catch(() => {});
     });
 
     const unsubTyping = onValue(ref(rtdb, `typing/${chatId}`), (snap) => {
@@ -204,9 +190,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       Object.keys(val).forEach((u) => {
         if (u === me?.uid) return;
         const entry = val[u];
-        if (entry && now - (entry.at || 0) < 6000) {
-          found = entry.mode === 'recording' ? 'recording' : 'typing';
-        }
+        if (entry && now - (entry.at || 0) < 6000) found = entry.mode === 'recording' ? 'recording' : 'typing';
       });
       setPartnerTyping(found);
     });
@@ -224,7 +208,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     };
   }, [chatId, me?.uid]);
 
-  // Scheduled messages dispatcher (runs due items)
   useEffect(() => {
     if (!chatId || scheduledMsgs.length === 0) return;
     const iv = setInterval(() => {
@@ -232,14 +215,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       scheduledMsgs.forEach(async (s) => {
         if (s.sendAt && s.sendAt <= now && s.payload) {
           await remove(ref(rtdb, `scheduled_messages/${chatId}/${s.id}`)).catch(() => {});
-          await pushChatMessage(s.payload, s.preview || s.payload.text || 'Отложенное сообщение');
+          await pushChatMessage(s.payload, s.preview || s.payload.text || 'Отложенное');
         }
       });
     }, 3000);
     return () => clearInterval(iv);
   }, [chatId, scheduledMsgs]);
 
-  // Auto-scroll to bottom on new messages
   useEffect(() => {
     feedBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, chatId]);
@@ -257,13 +239,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       if (me?.uid && m.hiddenFor?.[me.uid]) return false;
       if (autoDelMs > 0 && m._atMs && now - m._atMs > autoDelMs) return false;
       if (chat?.topicsEnabled && activeTopicId !== 'all' && m.topicId !== activeTopicId) return false;
-      if (isSaved && savedTagFilter !== 'all' && !String(m.text || '').toLowerCase().includes(savedTagFilter)) return false;
       if (searchOpen && searchQuery.trim()) {
         if (!decodeMsgText(m.text).toLowerCase().includes(searchQuery.trim().toLowerCase())) return false;
       }
       return true;
     });
-  }, [messages, me?.uid, chat?.autoDeleteMs, chat?.topicsEnabled, activeTopicId, isSaved, savedTagFilter, searchOpen, searchQuery]);
+  }, [messages, me?.uid, chat?.autoDeleteMs, chat?.topicsEnabled, activeTopicId, searchOpen, searchQuery]);
 
   const emitTyping = (mode: 'typing' | 'recording' | null) => {
     if (!chatId || !me?.uid) return;
@@ -330,11 +311,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const payload: any = { ...buildBasePayload(), text: clean, type: isMiniGame ? 'game' : 'text' };
     if (isMiniGame) { payload.gameEmoji = clean; payload.gameValue = clean === '🎰' ? Math.floor(Math.random() * 64) + 1 : Math.floor(Math.random() * 6) + 1; }
     if (effectEmoji) { payload.effect = effectEmoji; setEffectBurst({ key: Date.now(), emoji: effectEmoji }); }
-    if (chat?.type === 'channel') {
-      if (channelPaidCost > 0) payload.paidCost = channelPaidCost;
-      if (channelAuthorSig) payload.authorSignature = me.nick;
-      setChannelPaidCost(0);
-    }
     if (silent) payload.silent = true;
     setText('');
     setShowEmojiDrawer(false);
@@ -365,7 +341,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       payload: { ...buildBasePayload(), text: clean, type: 'text' },
       preview: clean,
     });
-    showToast('Отложено ⏰', `Будет отправлено через ${Math.round(delayMs / 60000)} мин.`, 'success');
+    showToast('Отложено', `Через ${Math.round(delayMs / 60000)} мин.`, 'success');
   };
 
   const toggleReaction = async (msg: MessageItem, emoji: string) => {
@@ -385,10 +361,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const target = options[optIdx];
     if (!target) return;
     if (msg.pollQuiz) {
-      if (options.some((o) => o.votes?.[me.uid])) return showToast('В викторине ответ даётся один раз', undefined, 'info');
+      if (options.some((o) => o.votes?.[me.uid])) return showToast('Ответ уже дан', undefined, 'info');
       target.votes[me.uid] = true;
       await update(ref(rtdb, `messages/${chatId}/${msg.id}`), { pollOptions: options });
-      return showToast(optIdx === (msg.pollCorrectIdx ?? 0) ? '🎉 Верно!' : '❌ Неверно', undefined, optIdx === (msg.pollCorrectIdx ?? 0) ? 'success' : 'info');
+      return;
     }
     const had = !!target.votes[me.uid];
     if (!msg.pollMultiple) options.forEach((o) => delete o.votes[me.uid]);
@@ -416,14 +392,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const hasCyr = /[а-яА-ЯёЁ]/.test(raw);
       const res = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(raw.slice(0, 450))}&langpair=${hasCyr ? 'ru|en' : 'en|ru'}`);
       const data = await res.json();
-      const tr = data?.responseData?.translatedText || raw;
-      setTranslationsMap((p) => ({ ...p, [msg.id]: tr }));
+      setTranslationsMap((p) => ({ ...p, [msg.id]: data?.responseData?.translatedText || raw }));
     } catch {
-      setTranslationsMap((p) => ({ ...p, [msg.id]: `[Перевод] ${raw}` }));
+      setTranslationsMap((p) => ({ ...p, [msg.id]: raw }));
     }
   };
 
-  // Voice recording via Web MediaRecorder
   const startVoiceRec = async () => {
     if (!canSendNow()) return;
     try {
@@ -464,7 +438,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     try { voiceRecorderRef.current?.stop(); } catch {}
   };
 
-  // Drag & Drop + Clipboard Ctrl+V Photo Paste
   const handleFilesDrop = async (files: FileList | null) => {
     setDragOver(false);
     if (!files || !files.length || !chat) return;
@@ -500,7 +473,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const m = text.match(/@([a-zA-Zа-яА-ЯёЁ0-9_]*)$/);
     if (!m) return [];
     const q = m[1].toLowerCase();
-    return Object.values(usersMap).filter((u) => u.uid !== me?.uid && (!q || u.nick.toLowerCase().includes(q))).slice(0, 6);
+    return Object.values(usersMap).filter((u) => u.uid !== me?.uid && (!q || u.nick.toLowerCase().includes(q))).slice(0, 5);
   }, [text, usersMap, me?.uid]);
   const shortcodeSuggestions = useMemo(() => {
     const m = text.match(/:([a-z0-9_]{1,12})$/i);
@@ -508,17 +481,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   }, [text]);
   const templateSuggestions = useMemo(() => {
     const m = text.match(/^\/([a-zA-Zа-яА-ЯёЁ0-9_]*)$/);
-    return m ? quickTemplates.filter((t) => !m[1] || t.cmd.includes(m[1].toLowerCase())).slice(0, 6) : [];
+    return m ? quickTemplates.filter((t) => !m[1] || t.cmd.includes(m[1].toLowerCase())).slice(0, 5) : [];
   }, [text, quickTemplates]);
 
   if (!chat) {
     return (
       <div
         className={chatWallpaper !== 'none' ? `wp-${chatWallpaper}` : ''}
-        style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: appTheme.textSub }}
+        style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: appTheme.textSub }}
       >
-        <div style={{ padding: '14px 22px', borderRadius: 999, background: appTheme.glass, border: `1px solid ${appTheme.border}`, fontSize: 13.5, fontWeight: 600 }}>
-          Выберите чат слева или нажмите <strong>Ctrl+K</strong> для быстрого поиска
+        <div style={{ padding: '7px 16px', borderRadius: 999, background: 'rgba(23,33,43,0.78)', fontSize: 13 }}>
+          Выберите чат, чтобы начать общение
         </div>
       </div>
     );
@@ -530,7 +503,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       id: m.id,
       chatId,
       chatName: displayName,
-      title: m.type === 'music' ? `${m.musicArtist || 'Артист'} — ${m.musicTitle || 'Трек'}` : `ГС · ${m.author || displayName}`,
+      title: m.type === 'music' ? `${m.musicArtist || ''} — ${m.musicTitle}` : `ГС · ${m.author || displayName}`,
       audioUrl: (m.audioUrl || m.voiceUrl)!,
       isMusic: m.type === 'music',
       durationSec: m.duration || 3,
@@ -546,82 +519,74 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       onDrop={(e) => { e.preventDefault(); handleFilesDrop(e.dataTransfer.files); }}
       style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' }}
     >
-      {/* Top Chat Header */}
+      {/* Clean Telegram Desktop Chat Header (no avatar clutter in header text, max 4 clean monochrome buttons) */}
       <div
         style={{
-          height: 58, minHeight: 58, padding: '0 14px', background: appTheme.glass,
+          height: 54, minHeight: 54, padding: '0 14px', background: appTheme.glass,
           borderBottom: `1px solid ${appTheme.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
         }}
       >
         <div
           onClick={() => (partner ? onOpenUserProfile(partner) : onChangeRightDrawer(rightDrawerMode === 'info' ? null : 'info'))}
-          style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', minWidth: 0 }}
+          style={{ cursor: 'pointer', minWidth: 0 }}
         >
-          <FramedAvatar uri={isSaved ? me?.avatar : partner?.avatar || chat.avatar} name={displayName} size={40} frameId={partner?.steamFrame} online={!!partner?.online} />
-          <div style={{ minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ color: appTheme.text, fontWeight: 800, fontSize: 14.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayName}</span>
-              {partner && <SpecialBadges user={partner} />}
-              {partner?.prefix && <PrefixBadge text={partner.prefix} styleKey={partner.prefixStyle} soundUrl={partner.prefixSound} />}
-            </div>
-            <div style={{ color: partnerTyping ? appTheme.accent : appTheme.textSub, fontSize: 11.5 }}>
-              {partnerTyping === 'recording'
-                ? 'записывает голосовое...'
-                : partnerTyping === 'typing'
-                ? 'печатает...'
-                : isSaved
-                ? 'Ваше личное облако'
-                : isAiHub
-                ? '7 нейросетей · AI Hub'
-                : partner
-                ? partner.online ? 'в сети' : formatLastSeen(partner.lastSeen)
-                : `${(chat.members || []).length} участн.`}
-            </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ color: appTheme.text, fontWeight: 600, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {displayName}
+            </span>
+            {partner && <SpecialBadges user={partner} />}
+          </div>
+          <div style={{ color: partnerTyping ? appTheme.accent : appTheme.textSub, fontSize: 12, marginTop: 1 }}>
+            {partnerTyping === 'recording'
+              ? 'записывает голосовое...'
+              : partnerTyping === 'typing'
+              ? 'печатает...'
+              : isSaved
+              ? 'облачное хранилище'
+              : isAiHub
+              ? 'ИИ-ассистент'
+              : partner
+              ? partner.online ? 'в сети' : formatLastSeen(partner.lastSeen)
+              : `${(chat.members || []).length} участн.`}
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
           <button
             type="button"
             onClick={() => setSearchOpen((v) => !v)}
-            title="Поиск в чате"
-            style={{ width: 34, height: 34, borderRadius: '50%', border: 'none', background: searchOpen ? appTheme.accentSoft : 'transparent', color: searchOpen ? appTheme.accent : appTheme.textSub, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+            className="tg-icon-btn"
+            title="Поиск"
+            style={{ color: searchOpen ? appTheme.accent : appTheme.textSub }}
           >
             <Search size={17} />
           </button>
           {partnerUid && (
-            <>
-              <button
-                type="button"
-                onClick={() => startCall({ uid: partnerUid, nick: displayName, avatar: partner?.avatar, isVideo: false, chatId })}
-                title="Аудиозвонок"
-                style={{ width: 34, height: 34, borderRadius: '50%', border: 'none', background: 'transparent', color: appTheme.textSub, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-              >
-                <Phone size={17} />
-              </button>
-              <button
-                type="button"
-                onClick={() => startCall({ uid: partnerUid, nick: displayName, avatar: partner?.avatar, isVideo: true, chatId })}
-                title="Видеозвонок / Демонстрация экрана"
-                style={{ width: 34, height: 34, borderRadius: '50%', border: 'none', background: 'transparent', color: appTheme.textSub, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-              >
-                <Video size={17} />
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => startCall({ uid: partnerUid, nick: displayName, avatar: partner?.avatar, isVideo: false, chatId })}
+              className="tg-icon-btn"
+              title="Позвонить"
+              style={{ color: appTheme.textSub }}
+            >
+              <Phone size={17} />
+            </button>
           )}
           <button
             type="button"
             onClick={() => onChangeRightDrawer(rightDrawerMode === 'info' ? null : 'info')}
-            title="Профиль и медиа чата"
-            style={{ width: 34, height: 34, borderRadius: '50%', border: 'none', background: rightDrawerMode ? appTheme.accentSoft : 'transparent', color: rightDrawerMode ? appTheme.accent : appTheme.textSub, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+            className="tg-icon-btn"
+            title="Сведения о чате"
+            style={{ color: rightDrawerMode ? appTheme.accent : appTheme.textSub }}
           >
-            <Users size={17} />
+            <PanelRight size={17} />
           </button>
           <button
             type="button"
             onClick={(e) => setChatCtxMenu({ x: e.clientX, y: e.clientY })}
-            title="Действия чата"
-            style={{ width: 34, height: 34, borderRadius: '50%', border: 'none', background: 'transparent', color: appTheme.textSub, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+            className="tg-icon-btn"
+            title="Ещё"
+            style={{ color: appTheme.textSub }}
           >
             <MoreVertical size={17} />
           </button>
@@ -630,12 +595,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       {/* Inline Search Strip */}
       {searchOpen && (
-        <div style={{ padding: '7px 14px', background: appTheme.glassStrong, borderBottom: `1px solid ${appTheme.border}`, display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ padding: '7px 14px', background: appTheme.glass, borderBottom: `1px solid ${appTheme.border}`, display: 'flex', alignItems: 'center', gap: 8 }}>
           <Search size={14} color={appTheme.accent} />
           <input
             type="text"
             autoFocus
-            placeholder="Поиск по сообщениям в этом чате..."
+            placeholder="Поиск сообщений..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             style={{ flex: 1, background: 'transparent', border: 'none', color: appTheme.text, fontSize: 13 }}
@@ -646,51 +611,48 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Pinned Messages Banner */}
+      {/* Pinned Banner */}
       {pinnedList.length > 0 && (
         <div
           onClick={() => {
             const target = pinnedList[activePinIdx % pinnedList.length];
-            const el = document.getElementById(`msg_${target?.id}`);
-            el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            document.getElementById(`msg_${target?.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
             setActivePinIdx((i) => (i + 1) % pinnedList.length);
           }}
           style={{
-            padding: '6px 14px', background: 'rgba(96,165,250,0.09)', borderBottom: `1px solid ${appTheme.border}`,
+            padding: '6px 14px', background: appTheme.glass, borderBottom: `1px solid ${appTheme.border}`,
             display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <Pin size={14} color={appTheme.accent} />
+            <div style={{ width: 2, height: 24, borderRadius: 2, background: appTheme.accent }} />
             <div style={{ minWidth: 0 }}>
-              <div style={{ color: appTheme.accent, fontSize: 11, fontWeight: 700 }}>
-                Закреплённое ({(activePinIdx % pinnedList.length) + 1}/{pinnedList.length})
-              </div>
-              <div style={{ color: appTheme.text, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <div style={{ color: appTheme.accent, fontSize: 11.5, fontWeight: 600 }}>Закреплённое сообщение</div>
+              <div style={{ color: appTheme.textSub, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {pinnedList[activePinIdx % pinnedList.length]?.text}
               </div>
             </div>
           </div>
-          <ChevronRight size={15} color={appTheme.textSub} />
+          <Pin size={14} color={appTheme.textSub} />
         </div>
       )}
 
-      {/* Topics Strip (for forum groups) */}
+      {/* Forum Topics */}
       {chat.topicsEnabled && (
-        <div style={{ padding: '6px 14px', borderBottom: `1px solid ${appTheme.border}`, display: 'flex', gap: 6, overflowX: 'auto', background: 'rgba(0,0,0,0.16)' }}>
+        <div style={{ padding: '6px 14px', borderBottom: `1px solid ${appTheme.border}`, display: 'flex', gap: 6, overflowX: 'auto', background: appTheme.glass }}>
           <button
             type="button"
             onClick={() => setActiveTopicId('all')}
-            style={{ padding: '3px 10px', borderRadius: 999, border: 'none', cursor: 'pointer', fontSize: 11.5, fontWeight: 700, background: activeTopicId === 'all' ? appTheme.accent : 'rgba(255,255,255,0.08)', color: activeTopicId === 'all' ? '#000' : appTheme.text }}
+            style={{ padding: '3px 10px', borderRadius: 999, border: 'none', cursor: 'pointer', fontSize: 11.5, fontWeight: 600, background: activeTopicId === 'all' ? appTheme.accent : 'rgba(255,255,255,0.06)', color: activeTopicId === 'all' ? '#0e1621' : appTheme.text }}
           >
-            Все темы
+            Все
           </button>
           {topicsList.map((tp) => (
             <button
               type="button"
               key={tp.id}
               onClick={() => setActiveTopicId(tp.id)}
-              style={{ padding: '3px 10px', borderRadius: 999, border: 'none', cursor: 'pointer', fontSize: 11.5, fontWeight: 700, background: activeTopicId === tp.id ? appTheme.accent : 'rgba(255,255,255,0.08)', color: activeTopicId === tp.id ? '#000' : appTheme.text }}
+              style={{ padding: '3px 10px', borderRadius: 999, border: 'none', cursor: 'pointer', fontSize: 11.5, fontWeight: 600, background: activeTopicId === tp.id ? appTheme.accent : 'rgba(255,255,255,0.06)', color: activeTopicId === tp.id ? '#0e1621' : appTheme.text }}
             >
               {tp.icon || '💬'} {tp.title}
             </button>
@@ -700,26 +662,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       {chat.type === 'group' && <GroupVoiceRoomBanner chatId={chatId} />}
 
-      {/* Saved Tags Bar */}
-      {isSaved && (
-        <div style={{ padding: '6px 14px', borderBottom: `1px solid ${appTheme.border}`, display: 'flex', gap: 6 }}>
-          {['all', '#заметки', '#код', '#важное', '#пароли'].map((tg) => (
-            <button
-              type="button"
-              key={tg}
-              onClick={() => setSavedTagFilter(tg)}
-              style={{ padding: '3px 9px', borderRadius: 999, border: 'none', fontSize: 11, fontWeight: 700, cursor: 'pointer', background: savedTagFilter === tg ? appTheme.accent : 'rgba(255,255,255,0.06)', color: savedTagFilter === tg ? '#000' : appTheme.textSub }}
-            >
-              {tg === 'all' ? 'Все' : tg}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Multi-select toolbar */}
+      {/* Multi-Select Toolbar */}
       {selectionMode && (
-        <div style={{ padding: '8px 14px', background: appTheme.accentSoft, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <span style={{ color: appTheme.text, fontWeight: 700, fontSize: 13 }}>Выбрано сообщений: {selectedIds.length}</span>
+        <div style={{ padding: '7px 14px', background: appTheme.glass, borderBottom: `1px solid ${appTheme.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <span style={{ color: appTheme.text, fontWeight: 600, fontSize: 13 }}>Выбрано: {selectedIds.length}</span>
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
@@ -728,7 +674,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 if (first) setForwardMsg(first);
                 setSelectionMode(false);
               }}
-              style={{ border: 'none', borderRadius: 8, background: appTheme.accent, color: '#000', padding: '5px 12px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+              style={{ border: 'none', borderRadius: 8, background: appTheme.accent, color: '#0e1621', padding: '5px 12px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
             >
               Переслать
             </button>
@@ -739,11 +685,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 setSelectionMode(false);
                 setSelectedIds([]);
               }}
-              style={{ border: 'none', borderRadius: 8, background: '#ef4444', color: '#fff', padding: '5px 12px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+              style={{ border: 'none', borderRadius: 8, background: 'rgba(239,68,68,0.2)', color: '#ef4444', padding: '5px 12px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
             >
               Удалить
             </button>
-            <button type="button" onClick={() => { setSelectionMode(false); setSelectedIds([]); }} style={{ border: 'none', background: 'transparent', color: appTheme.text, cursor: 'pointer' }}>
+            <button type="button" onClick={() => { setSelectionMode(false); setSelectedIds([]); }} style={{ border: 'none', background: 'transparent', color: appTheme.textSub, cursor: 'pointer' }}>
               Отмена
             </button>
           </div>
@@ -751,7 +697,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       )}
 
       {/* Messages Feed */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '14px 20px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div style={{ flex: 1, overflowY: 'auto', padding: '10px 18px', display: 'flex', flexDirection: 'column', gap: 4 }}>
         {visibleMessages.map((msg, idx) => {
           const isMe = msg.uid === me?.uid && !msg.isAi;
           const prev = visibleMessages[idx - 1];
@@ -768,7 +714,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <React.Fragment key={msg.id}>
               {showDate && (
                 <div style={{ textAlign: 'center', margin: '10px 0' }}>
-                  <span style={{ padding: '3px 12px', borderRadius: 999, background: appTheme.glassStrong, border: `1px solid ${appTheme.border}`, color: appTheme.textSub, fontSize: 11.5, fontWeight: 700 }}>
+                  <span style={{ padding: '3px 12px', borderRadius: 999, background: 'rgba(23,33,43,0.75)', color: appTheme.text, fontSize: 12, fontWeight: 500 }}>
                     {curDay}
                   </span>
                 </div>
@@ -790,53 +736,50 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   justifyContent: isMe ? 'flex-end' : 'flex-start',
                   alignItems: 'flex-end',
                   gap: 8,
-                  padding: '2px 0',
-                  background: selected ? 'rgba(96,165,250,0.14)' : 'transparent',
-                  borderRadius: 12,
+                  padding: '2px 4px',
+                  background: selected ? 'rgba(106,179,243,0.14)' : 'transparent',
+                  borderRadius: 8,
                 }}
               >
-                {selectionMode && (
-                  <input type="checkbox" checked={selected} readOnly style={{ alignSelf: 'center' }} />
-                )}
+                {selectionMode && <input type="checkbox" checked={selected} readOnly style={{ alignSelf: 'center' }} />}
 
                 {!isMe && chat.type !== 'dm' && (
                   <FramedAvatar
                     uri={authorProfile?.avatar}
                     name={msg.author || '?'}
-                    size={30}
+                    size={32}
                     frameId={authorProfile?.steamFrame}
                     onClick={() => authorProfile && onOpenUserProfile(authorProfile)}
                   />
                 )}
 
                 {msg.type === 'sticker' && msg.stickerUrl ? (
-                  <div style={{ maxWidth: 200 }}>
+                  <div style={{ maxWidth: 180 }}>
                     <img
                       src={msg.stickerUrl}
                       alt=""
                       onClick={() => setPreviewStickerUrl(msg.stickerUrl!)}
-                      style={{ width: 156, height: 156, objectFit: 'contain', cursor: 'pointer', display: 'block' }}
+                      style={{ width: 152, height: 152, objectFit: 'contain', cursor: 'pointer', display: 'block' }}
                     />
-                    <div style={{ textAlign: 'right', fontSize: 10.5, color: appTheme.textSub, marginTop: 2 }}>{formatTime(msg._atMs)}</div>
+                    <div style={{ textAlign: 'right', fontSize: 11, color: appTheme.textSub, marginTop: 2 }}>{formatTime(msg._atMs)}</div>
                   </div>
                 ) : (
                   <div
                     style={{
-                      maxWidth: '68%',
-                      minWidth: 110,
-                      padding: '8px 12px',
-                      borderRadius: isMe ? '18px 18px 5px 18px' : '18px 18px 18px 5px',
+                      maxWidth: 520,
+                      minWidth: 90,
+                      padding: '7px 11px 6px',
+                      borderRadius: isMe ? '12px 12px 4px 12px' : '12px 12px 12px 4px',
                       background: isMe ? appTheme.bubbleOut : appTheme.bubbleIn,
-                      border: `1px solid ${appTheme.border}`,
-                      backdropFilter: 'blur(12px)',
+                      boxShadow: '0 1px 2px rgba(0,0,0,0.22)',
                     }}
                   >
-                    {/* Author name for groups / AI */}
+                    {/* Author name ONLY inside groups or AI Hub (like Telegram Desktop) */}
                     {(!isMe || msg.isAi) && (chat.type === 'group' || msg.isAi) && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 4 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 3 }}>
                         <span
                           onClick={() => authorProfile && onOpenUserProfile(authorProfile)}
-                          style={{ color: appTheme.accent, fontSize: 12, fontWeight: 800, cursor: authorProfile ? 'pointer' : 'default' }}
+                          style={{ color: appTheme.accent, fontSize: 12.5, fontWeight: 600, cursor: authorProfile ? 'pointer' : 'default' }}
                         >
                           {msg.author || 'Пользователь'}
                         </span>
@@ -845,50 +788,41 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       </div>
                     )}
 
-                    {/* Forwarded badge */}
                     {msg.forwardedFrom && (
-                      <div style={{ fontSize: 11, color: appTheme.accent, fontWeight: 700, marginBottom: 4 }}>
-                        ↪ Переслано{msg.forwardedFrom.hideAuthor ? '' : ` от ${msg.forwardedFrom.author}`}
+                      <div style={{ fontSize: 11.5, color: appTheme.accent, fontWeight: 500, marginBottom: 3 }}>
+                        Переслано{msg.forwardedFrom.hideAuthor ? '' : ` от ${msg.forwardedFrom.author}`}
                       </div>
                     )}
 
-                    {/* Reply / Quote preview */}
                     {msg.replyTo && (
                       <div
                         onClick={() => document.getElementById(`msg_${msg.replyTo!.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
                         style={{
-                          borderLeft: `2.5px solid ${appTheme.accent}`,
-                          background: 'rgba(0,0,0,0.2)',
-                          borderRadius: '0 8px 8px 0',
-                          padding: '4px 8px',
-                          marginBottom: 6,
+                          borderLeft: `2px solid ${appTheme.accent}`,
+                          paddingLeft: 8,
+                          marginBottom: 5,
                           cursor: 'pointer',
                         }}
                       >
-                        <div style={{ color: appTheme.accent, fontSize: 11, fontWeight: 700 }}>{msg.replyTo.author}</div>
-                        <div style={{ color: appTheme.textSub, fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <div style={{ color: appTheme.accent, fontSize: 12, fontWeight: 600 }}>{msg.replyTo.author}</div>
+                        <div style={{ color: appTheme.textSub, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {msg.replyTo.quote || msg.replyTo.text}
                         </div>
                       </div>
                     )}
 
-                    {/* Paid Post Gate */}
                     {isLockedPaid ? (
-                      <div style={{ padding: 12, textAlign: 'center', borderRadius: 12, background: 'rgba(245,158,11,0.14)', border: '1px solid rgba(245,158,11,0.4)' }}>
-                        <div style={{ color: '#fbbf24', fontWeight: 800, fontSize: 13, marginBottom: 6 }}>🥟 Платный эксклюзив</div>
+                      <div style={{ padding: 10, textAlign: 'center' }}>
+                        <div style={{ color: '#fbbf24', fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Платный пост · {msg.paidCost} 🥟</div>
                         <button
                           type="button"
                           onClick={async () => {
-                            try {
-                              await unlockPaidPostWithPirozhki(chatId, msg.id, msg.uid, msg.paidCost!);
-                              showToast('Пост разблокирован!', undefined, 'success');
-                            } catch (e: any) {
-                              showToast('Ошибка', e?.message || '', 'error');
-                            }
+                            try { await unlockPaidPostWithPirozhki(chatId, msg.id, msg.uid, msg.paidCost!); showToast('Пост открыт', undefined, 'success'); }
+                            catch (e: any) { showToast('Ошибка', e?.message || '', 'error'); }
                           }}
-                          style={{ padding: '6px 14px', borderRadius: 9, border: 'none', background: '#fbbf24', color: '#000', fontWeight: 800, cursor: 'pointer' }}
+                          style={{ padding: '6px 14px', borderRadius: 8, border: 'none', background: '#fbbf24', color: '#000', fontWeight: 700, cursor: 'pointer' }}
                         >
-                          Открыть за {msg.paidCost} 🥟
+                          Открыть
                         </button>
                       </div>
                     ) : (
@@ -898,7 +832,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             text={decodeMsgText(msg.text)} color={appTheme.text} accent={appTheme.accent}
                             fontSize={chatFontSize} highlightQuery={searchQuery} usersMap={usersMap} customEmojiMap={customEmojiMap}
                             onCustomEmojiPress={(pid) => setPreviewEmojiPackId(pid)} onMentionPress={(u) => usersMap[u] && onOpenUserProfile(usersMap[u])}
-                            onCopyCode={(c) => { desktopBridge.copyText(c); showToast('Код скопирован', undefined, 'info'); }}
+                            onCopyCode={(c) => { desktopBridge.copyText(c); showToast('Скопировано', undefined, 'info'); }}
                           />
                         )}
 
@@ -912,33 +846,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                 else onOpenLightbox(msg.photoUrl!);
                               }}
                               style={{
-                                maxWidth: '100%', maxHeight: 340, borderRadius: 12, cursor: 'pointer', display: 'block',
+                                maxWidth: '100%', maxHeight: 330, borderRadius: 8, cursor: 'pointer', display: 'block',
                                 filter: msg.photoSpoiler && !revealedSpoilers[msg.id] ? 'blur(24px)' : 'none',
                               }}
                             />
-                            {msg.selfDestructSec && <span style={{ position: 'absolute', top: 6, right: 6, background: 'rgba(0,0,0,0.6)', color: '#fb923c', fontSize: 10.5, fontWeight: 800, padding: '2px 6px', borderRadius: 999 }}>🔥 {msg.selfDestructSec}с</span>}
+                            {msg.selfDestructSec && <span style={{ position: 'absolute', top: 6, right: 6, background: 'rgba(0,0,0,0.6)', color: '#fb923c', fontSize: 10.5, fontWeight: 700, padding: '2px 6px', borderRadius: 999 }}>🔥 {msg.selfDestructSec}с</span>}
                           </div>
                         )}
 
                         {msg.type === 'file' && msg.fileUrl && (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 12, background: 'rgba(0,0,0,0.2)' }}>
-                            <FileText size={24} color={appTheme.accent} />
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                              <div style={{ color: appTheme.text, fontSize: 13, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{msg.fileName || 'Документ'}</div>
-                              <div style={{ color: appTheme.textSub, fontSize: 11 }}>{formatBytes(msg.fileSize)}</div>
-                            </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 2px' }}>
                             <button
                               type="button"
                               onClick={() => desktopBridge.saveFile({ dataUrl: msg.fileUrl, fileName: msg.fileName || 'file' })}
-                              style={{ border: 'none', borderRadius: 8, background: appTheme.accent, color: '#000', padding: '5px 9px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, fontSize: 11.5, fontWeight: 700 }}
+                              style={{ width: 38, height: 38, borderRadius: '50%', border: 'none', background: appTheme.accent, color: '#0e1621', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
                             >
-                              <Download size={13} /> Скачать
+                              <Download size={17} />
                             </button>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ color: appTheme.text, fontSize: 13.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{msg.fileName || 'Файл'}</div>
+                              <div style={{ color: appTheme.textSub, fontSize: 11.5 }}>{formatBytes(msg.fileSize)}</div>
+                            </div>
                           </div>
                         )}
 
                         {(msg.type === 'voice' || msg.type === 'music') && (msg.audioUrl || msg.voiceUrl) && (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                               <button
                                 type="button"
@@ -946,22 +879,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                   if (globalAudioTrack?.id === msg.id) toggleGlobalAudioPause();
                                   else playGlobalAudio({ id: msg.id, chatId, chatName: displayName, title: msg.type === 'music' ? `${msg.musicArtist || ''} — ${msg.musicTitle}` : `ГС · ${msg.author || ''}`, audioUrl: (msg.audioUrl || msg.voiceUrl)! }, audioQueue);
                                 }}
-                                style={{ width: 34, height: 34, borderRadius: '50%', border: 'none', background: appTheme.accent, color: '#000', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                style={{ width: 36, height: 36, borderRadius: '50%', border: 'none', background: appTheme.accent, color: '#0e1621', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                               >
                                 {isAudioPlaying ? <Pause size={15} /> : <Play size={15} />}
                               </button>
                               <div>
-                                <div style={{ color: appTheme.text, fontSize: 12.5, fontWeight: 700 }}>
-                                  {msg.type === 'music' ? `🎵 ${msg.musicTitle}` : '🎤 Голосовое сообщение'}
+                                <div style={{ color: appTheme.text, fontSize: 13, fontWeight: 600 }}>
+                                  {msg.type === 'music' ? msg.musicTitle : 'Голосовое сообщение'}
                                 </div>
-                                <div style={{ color: appTheme.textSub, fontSize: 11 }}>{formatDuration(msg.duration || 3)}</div>
+                                <div style={{ color: appTheme.textSub, fontSize: 11.5 }}>{formatDuration(msg.duration || 3)}</div>
                               </div>
                               {msg.type === 'voice' && (
                                 <button
                                   type="button"
-                                  onClick={() => setTranscriptsMap((p) => ({ ...p, [msg.id]: p[msg.id] ? '' : (msg.transcript || `Голосовое от ${msg.author || 'пользователя'} (${formatDuration(msg.duration || 3)})`) }))}
-                                  title="Расшифровать в текст"
-                                  style={{ background: 'rgba(255,255,255,0.08)', border: 'none', color: appTheme.accent, borderRadius: 7, padding: '3px 7px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                                  onClick={() => setTranscriptsMap((p) => ({ ...p, [msg.id]: p[msg.id] ? '' : (msg.transcript || `ГС (${formatDuration(msg.duration || 3)})`) }))}
+                                  style={{ background: 'rgba(255,255,255,0.08)', border: 'none', color: appTheme.accent, borderRadius: 6, padding: '2px 6px', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}
                                 >
                                   Aa
                                 </button>
@@ -972,27 +904,23 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         )}
 
                         {msg.type === 'video_note' && (msg.audioUrl || msg.voiceUrl) && (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                            <div
-                              onClick={() => {
-                                if (globalAudioTrack?.id === msg.id) toggleGlobalAudioPause();
-                                else playGlobalAudio({ id: msg.id, chatId, chatName: displayName, title: `Кружок · ${msg.author}`, audioUrl: (msg.audioUrl || msg.voiceUrl)! });
-                              }}
-                              style={{ position: 'relative', width: 140, height: 140, borderRadius: '50%', overflow: 'hidden', border: `2.5px solid ${appTheme.accent}`, cursor: 'pointer' }}
-                            >
-                              <img src={msg.coverUrl || me?.avatar} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                              <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.25)', color: '#fff' }}>
-                                {isAudioPlaying ? <Pause size={26} /> : <Play size={26} />}
-                              </div>
+                          <div
+                            onClick={() => {
+                              if (globalAudioTrack?.id === msg.id) toggleGlobalAudioPause();
+                              else playGlobalAudio({ id: msg.id, chatId, chatName: displayName, title: `Кружок · ${msg.author}`, audioUrl: (msg.audioUrl || msg.voiceUrl)! });
+                            }}
+                            style={{ position: 'relative', width: 150, height: 150, borderRadius: '50%', overflow: 'hidden', cursor: 'pointer' }}
+                          >
+                            <img src={msg.coverUrl || me?.avatar} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.22)', color: '#fff' }}>
+                              {isAudioPlaying ? <Pause size={24} /> : <Play size={24} />}
                             </div>
                           </div>
                         )}
 
                         {msg.type === 'poll' && (
-                          <div style={{ minWidth: 240 }}>
-                            <div style={{ color: appTheme.text, fontWeight: 800, fontSize: 13.5, marginBottom: 6 }}>
-                              {msg.pollQuiz ? '🎯 ' : '📊 '}{msg.pollQuestion}
-                            </div>
+                          <div style={{ minWidth: 230 }}>
+                            <div style={{ color: appTheme.text, fontWeight: 700, fontSize: 13.5, marginBottom: 6 }}>{msg.pollQuestion}</div>
                             {(msg.pollOptions || []).map((opt, oIdx) => {
                               const votesCount = Object.keys(opt.votes || {}).length;
                               const total = (msg.pollOptions || []).reduce((s, o) => s + Object.keys(o.votes || {}).length, 0);
@@ -1004,14 +932,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                   key={oIdx}
                                   onClick={() => togglePollVote(msg, oIdx)}
                                   style={{
-                                    width: '100%', textAlign: 'left', marginBottom: 5, padding: '6px 10px',
-                                    borderRadius: 9, border: `1px solid ${voted ? appTheme.accent : appTheme.border}`,
-                                    background: voted ? appTheme.accentSoft : 'rgba(255,255,255,0.05)', color: appTheme.text,
+                                    width: '100%', textAlign: 'left', marginBottom: 4, padding: '6px 9px', borderRadius: 8, border: 'none',
+                                    background: voted ? 'rgba(106,179,243,0.25)' : 'rgba(255,255,255,0.06)', color: appTheme.text,
                                     fontSize: 12.5, cursor: 'pointer', display: 'flex', justifyContent: 'space-between',
                                   }}
                                 >
                                   <span>{voted ? '✓ ' : ''}{opt.text}</span>
-                                  <span style={{ color: appTheme.textSub, fontWeight: 700 }}>{pct}%</span>
+                                  <span style={{ color: appTheme.textSub }}>{pct}%</span>
                                 </button>
                               );
                             })}
@@ -1019,8 +946,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         )}
 
                         {msg.type === 'checklist' && (
-                          <div style={{ minWidth: 230 }}>
-                            <div style={{ color: appTheme.text, fontWeight: 800, fontSize: 13.5, marginBottom: 6 }}>✅ {msg.checklistTitle}</div>
+                          <div style={{ minWidth: 220 }}>
+                            <div style={{ color: appTheme.text, fontWeight: 700, fontSize: 13.5, marginBottom: 5 }}>{msg.checklistTitle}</div>
                             {(msg.checklistItems || []).map((it, cIdx) => {
                               const doneUsers = Object.values(it.doneBy || {});
                               return (
@@ -1037,17 +964,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => desktopBridge.openExternal(`https://www.openstreetmap.org/?mlat=${msg.lat}&mlon=${msg.lng}#map=15/${msg.lat}/${msg.lng}`)}
-                            style={{ background: 'rgba(59,130,246,0.16)', border: `1px solid ${appTheme.border}`, borderRadius: 11, padding: '8px 12px', color: appTheme.text, cursor: 'pointer', textAlign: 'left' }}
+                            style={{ background: 'rgba(255,255,255,0.06)', border: 'none', borderRadius: 8, padding: '7px 10px', color: appTheme.text, cursor: 'pointer', textAlign: 'left' }}
                           >
-                            📍 <strong>{msg.locTitle || 'Геопозиция'}</strong>
-                            <div style={{ fontSize: 11, color: appTheme.textSub }}>{msg.lat}, {msg.lng} · Открыть на карте ↗</div>
+                            📍 {msg.locTitle || 'Геопозиция'}
                           </button>
                         )}
 
                         {msg.type === 'game' && (
-                          <div style={{ textAlign: 'center', padding: '4px 12px' }}>
-                            <div style={{ fontSize: 38 }}>{msg.gameEmoji || msg.text}</div>
-                            <div style={{ color: appTheme.accent, fontSize: 12, fontWeight: 800 }}>Результат: {msg.gameValue}</div>
+                          <div style={{ textAlign: 'center', padding: '2px 10px' }}>
+                            <div style={{ fontSize: 36 }}>{msg.gameEmoji || msg.text}</div>
+                            <div style={{ color: appTheme.accent, fontSize: 12, fontWeight: 700 }}>{msg.gameValue}</div>
                           </div>
                         )}
 
@@ -1056,21 +982,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             text={decodeMsgText(msg.text)} color={appTheme.text} accent={appTheme.accent}
                             fontSize={chatFontSize} highlightQuery={searchQuery} usersMap={usersMap} customEmojiMap={customEmojiMap}
                             onCustomEmojiPress={(pid) => setPreviewEmojiPackId(pid)} onMentionPress={(u) => usersMap[u] && onOpenUserProfile(usersMap[u])}
-                            onCopyCode={(c) => { desktopBridge.copyText(c); showToast('Код скопирован', undefined, 'info'); }}
+                            onCopyCode={(c) => { desktopBridge.copyText(c); showToast('Скопировано', undefined, 'info'); }}
                           />
                         )}
 
                         {translationsMap[msg.id] && (
-                          <div style={{ marginTop: 6, paddingTop: 5, borderTop: `1px solid ${appTheme.border}`, fontSize: 12, color: appTheme.accent }}>
-                            🌍 {translationsMap[msg.id]}
+                          <div style={{ marginTop: 5, paddingTop: 4, borderTop: '1px solid rgba(255,255,255,0.08)', fontSize: 12.5, color: appTheme.accent }}>
+                            {translationsMap[msg.id]}
                           </div>
                         )}
                       </>
                     )}
 
-                    {/* Reactions Row (standard + custom emojis ce~pack~id) */}
+                    {/* Reactions */}
                     {Object.keys(reactions).length > 0 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
                         {Object.keys(reactions).map((em) => {
                           const users = reactions[em] || {};
                           const count = Object.keys(users).length;
@@ -1084,38 +1010,37 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                               key={em}
                               onClick={() => toggleReaction(msg, em)}
                               style={{
-                                display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 7px', borderRadius: 999,
-                                border: `1px solid ${mine ? appTheme.accent : appTheme.border}`,
-                                background: mine ? appTheme.accentSoft : 'rgba(255,255,255,0.06)',
+                                display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 7px', borderRadius: 999, border: 'none',
+                                background: mine ? 'rgba(106,179,243,0.28)' : 'rgba(255,255,255,0.08)',
                                 color: appTheme.text, fontSize: 11.5, cursor: 'pointer',
                               }}
                             >
                               {ceUri ? <img src={ceUri} alt="" style={{ width: 15, height: 15, borderRadius: 3 }} /> : <span>{em}</span>}
-                              <span style={{ fontWeight: 700 }}>{count}</span>
+                              <span style={{ fontWeight: 600 }}>{count}</span>
                             </button>
                           );
                         })}
                       </div>
                     )}
 
-                    {/* Footer: Views / Author Sig / Comments / Time / Read Check */}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 4 }}>
+                    {/* Subtle inline meta row */}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 3 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         {chat.type === 'channel' && (
                           <button
                             type="button"
                             onClick={() => onChangeRightDrawer('comments', msg)}
-                            style={{ background: 'transparent', border: 'none', color: appTheme.accent, fontSize: 11, fontWeight: 700, cursor: 'pointer', padding: 0 }}
+                            style={{ background: 'transparent', border: 'none', color: appTheme.accent, fontSize: 11.5, fontWeight: 600, cursor: 'pointer', padding: 0 }}
                           >
-                            💬 Комментарии ({Object.keys(msg.comments || {}).length})
+                            Комментарии ({Object.keys(msg.comments || {}).length})
                           </button>
                         )}
-                        {msg.authorSignature && <span style={{ fontSize: 10.5, color: appTheme.textSub }}>— {msg.authorSignature}</span>}
+                        {msg.authorSignature && <span style={{ fontSize: 11, color: appTheme.textSub }}>{msg.authorSignature}</span>}
                       </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: appTheme.textSub, marginLeft: 'auto' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: isMe ? 'rgba(255,255,255,0.62)' : appTheme.textSub, marginLeft: 'auto' }}>
                         {msg.edited && <span>ред.</span>}
                         <span>{formatTime(msg._atMs)}</span>
-                        {isMe && <CheckCheck size={12} color={appTheme.accent} />}
+                        {isMe && <CheckCheck size={13} color={appTheme.accent} />}
                       </div>
                     </div>
                   </div>
@@ -1127,61 +1052,42 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         <div ref={feedBottomRef} />
       </div>
 
-      {/* Inline Suggestions Bar (Math Calc, Mentions, Shortcodes, Quick Templates) */}
+      {/* Contextual Suggestions Bar (Math, @mention, :shortcode, /template) */}
       {(calcResult || mentionSuggestions.length > 0 || shortcodeSuggestions.length > 0 || templateSuggestions.length > 0) && (
-        <div style={{ padding: '6px 14px', background: appTheme.glassStrong, borderTop: `1px solid ${appTheme.border}`, display: 'flex', gap: 8, overflowX: 'auto', alignItems: 'center' }}>
+        <div style={{ padding: '5px 14px', background: appTheme.glass, borderTop: `1px solid ${appTheme.border}`, display: 'flex', gap: 8, overflowX: 'auto' }}>
           {calcResult && (
-            <button
-              type="button"
-              onClick={() => handleTextChange(calcResult)}
-              style={{ border: 'none', borderRadius: 8, background: appTheme.accentSoft, color: appTheme.accent, padding: '4px 10px', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}
-            >
-              = {calcResult} (нажмите для подстановки)
+            <button type="button" onClick={() => handleTextChange(calcResult)} style={{ border: 'none', borderRadius: 7, background: appTheme.accentSoft, color: appTheme.accent, padding: '3px 9px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+              = {calcResult}
             </button>
           )}
           {mentionSuggestions.map((u) => (
-            <button
-              type="button"
-              key={u.uid}
-              onClick={() => handleTextChange(text.replace(/@([a-zA-Zа-яА-ЯёЁ0-9_]*)$/, `@${u.nick} `))}
-              style={{ border: 'none', borderRadius: 8, background: 'rgba(255,255,255,0.08)', color: appTheme.text, padding: '4px 9px', fontSize: 12, cursor: 'pointer' }}
-            >
+            <button key={u.uid} type="button" onClick={() => handleTextChange(text.replace(/@([a-zA-Zа-яА-ЯёЁ0-9_]*)$/, `@${u.nick} `))} style={{ border: 'none', borderRadius: 7, background: 'rgba(255,255,255,0.07)', color: appTheme.text, padding: '3px 8px', fontSize: 12, cursor: 'pointer' }}>
               @{u.nick}
             </button>
           ))}
           {shortcodeSuggestions.map((sc) => (
-            <button
-              type="button"
-              key={sc.code}
-              onClick={() => handleTextChange(text.replace(/:([a-z0-9_]{1,12})$/i, sc.emoji))}
-              style={{ border: 'none', borderRadius: 8, background: 'rgba(255,255,255,0.08)', color: appTheme.text, padding: '4px 9px', fontSize: 12, cursor: 'pointer' }}
-            >
+            <button key={sc.code} type="button" onClick={() => handleTextChange(text.replace(/:([a-z0-9_]{1,12})$/i, sc.emoji))} style={{ border: 'none', borderRadius: 7, background: 'rgba(255,255,255,0.07)', color: appTheme.text, padding: '3px 8px', fontSize: 12, cursor: 'pointer' }}>
               {sc.emoji} :{sc.code}
             </button>
           ))}
           {templateSuggestions.map((tp) => (
-            <button
-              type="button"
-              key={tp.id}
-              onClick={() => handleTextChange(tp.text)}
-              style={{ border: 'none', borderRadius: 8, background: appTheme.accentSoft, color: appTheme.accent, padding: '4px 9px', fontSize: 12, cursor: 'pointer' }}
-            >
-              /{tp.cmd}: {tp.text}
+            <button key={tp.id} type="button" onClick={() => handleTextChange(tp.text)} style={{ border: 'none', borderRadius: 7, background: appTheme.accentSoft, color: appTheme.accent, padding: '3px 8px', fontSize: 12, cursor: 'pointer' }}>
+              /{tp.cmd}
             </button>
           ))}
         </div>
       )}
 
-      {/* Reply / Edit Strip */}
+      {/* Reply / Edit / Scheduled Bar */}
       {(replyTo || editingMsg || scheduledMsgs.length > 0) && (
         <div style={{ padding: '6px 14px', background: appTheme.glass, borderTop: `1px solid ${appTheme.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           {editingMsg ? (
-            <div style={{ color: appTheme.accent, fontSize: 12 }}>✏️ <strong>Редактирование:</strong> {editingMsg.text}</div>
+            <div style={{ color: appTheme.accent, fontSize: 12.5 }}>Редактирование: <span style={{ color: appTheme.textSub }}>{editingMsg.text}</span></div>
           ) : replyTo ? (
-            <div style={{ color: appTheme.accent, fontSize: 12 }}>↩️ <strong>Ответ {replyTo.author}:</strong> {replyTo.quote || replyTo.text}</div>
+            <div style={{ color: appTheme.accent, fontSize: 12.5 }}>Ответ <strong>{replyTo.author}</strong>: <span style={{ color: appTheme.textSub }}>{replyTo.quote || replyTo.text}</span></div>
           ) : (
-            <button type="button" onClick={() => setShowSchedList(true)} style={{ background: 'transparent', border: 'none', color: appTheme.accent, fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>
-              ⏰ Отложенные сообщения: {scheduledMsgs.length}
+            <button type="button" onClick={() => setShowSchedList(true)} style={{ background: 'transparent', border: 'none', color: appTheme.accent, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+              Отложенные сообщения ({scheduledMsgs.length})
             </button>
           )}
           {(replyTo || editingMsg) && (
@@ -1192,51 +1098,61 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Text Formatting Bar */}
+      {/* Optional Formatting Bar */}
       {showFormatBar && (
-        <div style={{ padding: '5px 14px', background: appTheme.glassStrong, borderTop: `1px solid ${appTheme.border}`, display: 'flex', gap: 6 }}>
-          {[
-            { l: 'Жирный', w: '**' },
-            { l: 'Курсив', w: '*' },
-            { l: 'Зачёрк.', w: '~~' },
-            { l: 'Код', w: '`' },
-            { l: 'Спойлер', w: '||' },
-          ].map((f) => (
-            <button
-              type="button"
-              key={f.l}
-              onClick={() => handleTextChange(`${text}${f.w}текст${f.w}`)}
-              style={{ padding: '3px 9px', borderRadius: 7, border: `1px solid ${appTheme.border}`, background: 'transparent', color: appTheme.text, fontSize: 11.5, fontWeight: 700, cursor: 'pointer' }}
-            >
+        <div style={{ padding: '5px 14px', background: appTheme.glass, borderTop: `1px solid ${appTheme.border}`, display: 'flex', gap: 6 }}>
+          {[{ l: 'B', w: '**' }, { l: 'I', w: '*' }, { l: 'S', w: '~~' }, { l: 'Code', w: '`' }, { l: 'Спойлер', w: '||' }].map((f) => (
+            <button key={f.l} type="button" onClick={() => handleTextChange(`${text}${f.w}текст${f.w}`)} style={{ padding: '2px 8px', borderRadius: 6, border: 'none', background: 'rgba(255,255,255,0.08)', color: appTheme.text, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
               {f.l}
             </button>
           ))}
         </div>
       )}
 
-      {/* Composer */}
-      <div style={{ padding: '10px 14px', background: appTheme.glass, borderTop: `1px solid ${appTheme.border}`, display: 'flex', alignItems: 'flex-end', gap: 8, position: 'relative' }}>
+      {/* Clean Minimalist Telegram Desktop Input Bar */}
+      <div style={{ padding: '6px 10px', background: appTheme.glass, borderTop: `1px solid ${appTheme.border}`, display: 'flex', alignItems: 'flex-end', gap: 6, position: 'relative' }}>
         <button
           type="button"
-          onClick={() => setShowAttachModal(true)}
-          title="Прикрепить фото, файл, опрос, чек-лист, кружок"
-          style={{ width: 38, height: 38, borderRadius: '50%', border: 'none', background: 'rgba(255,255,255,0.06)', color: appTheme.textSub, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+          onClick={() => setShowAttachMenu((v) => !v)}
+          className="tg-icon-btn"
+          title="Прикрепить"
+          style={{ color: showAttachMenu ? appTheme.accent : appTheme.textSub }}
         >
-          <Paperclip size={18} />
+          <Paperclip size={19} />
         </button>
 
-        <button
-          type="button"
-          onClick={async () => {
-            const shot = await desktopBridge.captureScreenshot(true);
-            if (shot?.dataUrl) setPhotoEditorUrl(shot.dataUrl);
-            else showToast('Скриншот', 'Доступно в ПК-приложении с Python Pillow', 'info');
-          }}
-          title="Быстрый скриншот экрана (Python Pillow)"
-          style={{ width: 38, height: 38, borderRadius: '50%', border: 'none', background: 'rgba(255,255,255,0.06)', color: appTheme.textSub, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-        >
-          <Scissors size={17} />
-        </button>
+        {/* Clean Attach Popover above Paperclip (replaces Scissors + clutter buttons!) */}
+        {showAttachMenu && (
+          <div className="tg-ctx-backdrop" onClick={() => setShowAttachMenu(false)}>
+            <div
+              className="tg-ctx-card"
+              onClick={(e) => e.stopPropagation()}
+              style={{ left: 76, bottom: 52, width: 215, background: appTheme.glassStrong }}
+            >
+              <button
+                type="button"
+                className="tg-ctx-row"
+                style={{ color: appTheme.text }}
+                onClick={() => { setShowAttachMenu(false); setShowAttachModal(true); }}
+              >
+                <FileText size={15} color={appTheme.accent} /> Фото, Файл, Опрос...
+              </button>
+              <button
+                type="button"
+                className="tg-ctx-row"
+                style={{ color: appTheme.text }}
+                onClick={async () => {
+                  setShowAttachMenu(false);
+                  const shot = await desktopBridge.captureScreenshot(true);
+                  if (shot?.dataUrl) setPhotoEditorUrl(shot.dataUrl);
+                  else showToast('Скриншот', 'Доступно в ПК-клиенте', 'info');
+                }}
+              >
+                <Camera size={15} color={appTheme.accent} /> Снимок экрана
+              </button>
+            </div>
+          </div>
+        )}
 
         <textarea
           ref={inputRef}
@@ -1262,28 +1178,30 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               setReplyTo(null);
               setEditingMsg(null);
               setShowEmojiDrawer(false);
+              setShowAttachMenu(false);
             }
           }}
           placeholder={
             isRecording
-              ? `🎙️ Запись голосового... ${formatDuration(recSec)}`
+              ? `Запись голосового ${formatDuration(recSec)}...`
               : aiGenerating
-              ? '🤖 ИИ генерирует ответ...'
-              : 'Написать сообщение (Enter — отправить, Ctrl+V — фото)...'
+              ? 'ИИ печатает...'
+              : 'Написать сообщение...'
           }
           style={{
-            flex: 1, maxHeight: 130, resize: 'none', padding: '9px 13px', borderRadius: 14,
-            background: appTheme.glassInput, border: `1px solid ${appTheme.border}`, color: appTheme.text, fontSize: 13.5, lineHeight: 1.4,
+            flex: 1, maxHeight: 140, resize: 'none', padding: '8px 6px',
+            background: 'transparent', border: 'none', color: appTheme.text, fontSize: 13.5, lineHeight: 1.4,
           }}
         />
 
         <button
           type="button"
           onClick={() => setShowEmojiDrawer((v) => !v)}
-          title="Эмодзи, Кастомные эмодзи, Стикеры, GIF"
-          style={{ width: 38, height: 38, borderRadius: '50%', border: 'none', background: showEmojiDrawer ? appTheme.accentSoft : 'rgba(255,255,255,0.06)', color: showEmojiDrawer ? appTheme.accent : appTheme.textSub, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+          className="tg-icon-btn"
+          title="Эмодзи, Стикеры, GIF"
+          style={{ color: showEmojiDrawer ? appTheme.accent : appTheme.textSub }}
         >
-          <Smile size={19} />
+          <Smile size={20} />
         </button>
 
         {text.trim() ? (
@@ -1291,33 +1209,31 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             type="button"
             onClick={() => sendTextOrSaveEdit(false)}
             onContextMenu={(e) => { e.preventDefault(); setSendCtxMenu({ x: e.clientX, y: e.clientY }); }}
-            title="ЛКМ — отправить, ПКМ — эффекты и отложенная отправка"
-            style={{ width: 38, height: 38, borderRadius: '50%', border: 'none', background: appTheme.accent, color: '#000', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+            className="tg-icon-btn"
+            title="Отправить (ПКМ — отложить / эффекты)"
+            style={{ color: appTheme.accent }}
           >
-            <Send size={17} />
+            <Send size={19} />
           </button>
         ) : isRecording ? (
           <div style={{ display: 'flex', gap: 4 }}>
-            <button type="button" onClick={() => stopVoiceRec(false)} style={{ width: 36, height: 38, borderRadius: '50%', border: 'none', background: 'rgba(239,68,68,0.2)', color: '#ef4444', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <X size={16} />
-            </button>
-            <button type="button" onClick={() => stopVoiceRec(true)} style={{ width: 38, height: 38, borderRadius: '50%', border: 'none', background: '#22c55e', color: '#000', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <Send size={16} />
-            </button>
+            <button type="button" onClick={() => stopVoiceRec(false)} className="tg-icon-btn" style={{ color: '#ef4444' }}><X size={18} /></button>
+            <button type="button" onClick={() => stopVoiceRec(true)} className="tg-icon-btn" style={{ color: appTheme.accent }}><Send size={18} /></button>
           </div>
         ) : (
           <button
             type="button"
             onClick={startVoiceRec}
-            title="Записать голосовое сообщение"
-            style={{ width: 38, height: 38, borderRadius: '50%', border: 'none', background: appTheme.accentSoft, color: appTheme.accent, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+            className="tg-icon-btn"
+            title="Голосовое сообщение"
+            style={{ color: appTheme.textSub }}
           >
-            <Mic size={18} />
+            <Mic size={19} />
           </button>
         )}
 
         {showEmojiDrawer && (
-          <div style={{ position: 'absolute', bottom: 62, right: 14, zIndex: 500 }}>
+          <div style={{ position: 'absolute', bottom: 54, right: 12, zIndex: 500 }}>
             <EmojiStickerDrawer
               onClose={() => setShowEmojiDrawer(false)}
               onSelectEmoji={(em) => handleTextChange(text + em)}
@@ -1326,44 +1242,42 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               onSelectSticker={async (url, emoji) => {
                 if (!me) return;
                 setShowEmojiDrawer(false);
-                await pushChatMessage({ ...buildBasePayload(), type: 'sticker', stickerUrl: url, text: emoji || '✨ Стикер' }, '✨ Стикер');
+                await pushChatMessage({ ...buildBasePayload(), type: 'sticker', stickerUrl: url, text: emoji || '✨ Стикер' }, 'Стикер');
               }}
               onSelectGif={async (gifUrl) => {
                 if (!me) return;
                 setShowEmojiDrawer(false);
-                await pushChatMessage({ ...buildBasePayload(), type: 'gif', photoUrl: gifUrl, text: '' }, '🎬 GIF');
+                await pushChatMessage({ ...buildBasePayload(), type: 'gif', photoUrl: gifUrl, text: '' }, 'GIF');
               }}
             />
           </div>
         )}
       </div>
 
-      {/* Drag & Drop Visual Overlay */}
+      {/* Drag & Drop Overlay */}
       {dragOver && (
-        <div style={{ position: 'absolute', inset: 12, borderRadius: 20, border: `2px dashed ${appTheme.accent}`, background: 'rgba(9,15,29,0.82)', zIndex: 400, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
-          <div style={{ color: appTheme.text, fontSize: 18, fontWeight: 800 }}>📥 Отпустите файл или фото для отправки в «{displayName}»</div>
+        <div style={{ position: 'absolute', inset: 10, borderRadius: 14, border: `2px dashed ${appTheme.accent}`, background: 'rgba(14,22,33,0.85)', zIndex: 400, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
+          <div style={{ color: appTheme.text, fontSize: 16, fontWeight: 600 }}>Перетащите сюда для отправки</div>
         </div>
       )}
 
       {effectBurst.key > 0 && effectBurst.emoji && <div key={effectBurst.key} className="nc-effect-burst">{effectBurst.emoji}</div>}
 
-      {/* Non-dimming Telegram Message Context Menu + Floating Reactions Pill */}
+      {/* Non-dimming Message Context Menu */}
       {msgCtxMenu && (
         <div className="tg-ctx-backdrop" onClick={() => setMsgCtxMenu(null)}>
           <div
             className="tg-react-pill"
             onClick={(e) => e.stopPropagation()}
             style={{
-              left: Math.max(12, Math.min(window.innerWidth - 320, msgCtxMenu.x - 40)),
-              top: Math.max(40, Math.min(window.innerHeight - 360, msgCtxMenu.y - 46)),
+              left: Math.max(12, Math.min(window.innerWidth - 310, msgCtxMenu.x - 40)),
+              top: Math.max(36, Math.min(window.innerHeight - 360, msgCtxMenu.y - 44)),
               background: appTheme.glassStrong,
               display: 'flex', alignItems: 'center', gap: 6,
             }}
           >
             {QUICK_REACTIONS.map((em) => (
-              <button key={em} type="button" onClick={() => { toggleReaction(msgCtxMenu.msg, em); setMsgCtxMenu(null); }} style={{ background: 'transparent', border: 'none', fontSize: 19, cursor: 'pointer' }}>
-                {em}
-              </button>
+              <button key={em} type="button" onClick={() => { toggleReaction(msgCtxMenu.msg, em); setMsgCtxMenu(null); }} style={{ background: 'transparent', border: 'none', fontSize: 18, cursor: 'pointer' }}>{em}</button>
             ))}
             {recentCustomEmojis.slice(0, 4).map((tok) => {
               const m = tok.match(/^\[ce:([^:\]]+):([^:\]]+)\]$/);
@@ -1371,7 +1285,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               if (!m || !uri) return null;
               return (
                 <button key={tok} type="button" onClick={() => { toggleReaction(msgCtxMenu.msg, `ce~${m[1]}~${m[2]}`); setMsgCtxMenu(null); }} style={{ background: 'transparent', border: 'none', cursor: 'pointer', display: 'flex' }}>
-                  <img src={uri} alt="" style={{ width: 20, height: 20, borderRadius: 4 }} />
+                  <img src={uri} alt="" style={{ width: 19, height: 19, borderRadius: 4 }} />
                 </button>
               );
             })}
@@ -1380,11 +1294,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <div
             className="tg-ctx-card"
             onClick={(e) => e.stopPropagation()}
-            style={{
-              left: Math.min(window.innerWidth - 250, msgCtxMenu.x),
-              top: Math.min(window.innerHeight - 330, msgCtxMenu.y),
-              background: appTheme.glassStrong,
-            }}
+            style={{ left: Math.min(window.innerWidth - 235, msgCtxMenu.x), top: Math.min(window.innerHeight - 320, msgCtxMenu.y), background: appTheme.glassStrong }}
           >
             <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setReplyTo({ id: msgCtxMenu.msg.id, author: msgCtxMenu.msg.author || 'Пользователь', text: decodeMsgText(msgCtxMenu.msg.text) || 'Медиа' }); setMsgCtxMenu(null); }}>
               <CornerUpRight size={15} /> Ответить
@@ -1395,7 +1305,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   <Scissors size={15} /> Цитировать часть
                 </button>
                 <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { translateMessage(msgCtxMenu.msg); setMsgCtxMenu(null); }}>
-                  <Languages size={15} /> Перевести (RU ↔ EN)
+                  <Languages size={15} /> Перевести
                 </button>
               </>
             )}
@@ -1403,13 +1313,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <Forward size={15} /> Переслать
             </button>
             <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setSelectionMode(true); setSelectedIds([msgCtxMenu.msg.id]); setMsgCtxMenu(null); }}>
-              <CheckSquare size={15} /> Выбрать несколько
+              <CheckSquare size={15} /> Выбрать
             </button>
             <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setReactionsDetailMsg(msgCtxMenu.msg); setMsgCtxMenu(null); }}>
-              <Eye size={15} /> Прочтения и реакции
+              <Eye size={15} /> Просмотры
             </button>
             <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { desktopBridge.copyText(decodeMsgText(msgCtxMenu.msg.text)); showToast('Скопировано', undefined, 'info'); setMsgCtxMenu(null); }}>
-              <Copy size={15} /> Копировать текст
+              <Copy size={15} /> Копировать
             </button>
             <button
               type="button"
@@ -1430,7 +1340,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               </button>
             )}
             <button type="button" className="tg-ctx-row" style={{ color: '#fb923c' }} onClick={() => { if (me?.uid) update(ref(rtdb, `messages/${chatId}/${msgCtxMenu.msg.id}/hiddenFor`), { [me.uid]: true }); setMsgCtxMenu(null); }}>
-              <EyeOff size={15} /> Удалить только у меня
+              <EyeOff size={15} /> Удалить у себя
             </button>
             {(msgCtxMenu.msg.uid === me?.uid || chat.type === 'dm' || chat.owner === me?.uid) && (
               <button type="button" className="tg-ctx-row" style={{ color: '#ef4444' }} onClick={() => { remove(ref(rtdb, `messages/${chatId}/${msgCtxMenu.msg.id}`)); setMsgCtxMenu(null); }}>
@@ -1441,32 +1351,36 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Non-dimming Send Options Popup */}
+      {/* Non-dimming Send Options */}
       {sendCtxMenu && (
         <div className="tg-ctx-backdrop" onClick={() => setSendCtxMenu(null)}>
-          <div className="tg-react-pill" onClick={(e) => e.stopPropagation()} style={{ right: 16, bottom: 196, background: appTheme.glassStrong, display: 'flex', gap: 6 }}>
+          <div className="tg-react-pill" onClick={(e) => e.stopPropagation()} style={{ right: 16, bottom: 186, background: appTheme.glassStrong, display: 'flex', gap: 6 }}>
             {['🔥', '🎉', '❤️', '⚡', '💎'].map((ef) => (
-              <button key={ef} type="button" onClick={() => { setSendCtxMenu(null); sendTextOrSaveEdit(false, ef); }} style={{ background: 'transparent', border: 'none', fontSize: 19, cursor: 'pointer' }}>{ef}</button>
+              <button key={ef} type="button" onClick={() => { setSendCtxMenu(null); sendTextOrSaveEdit(false, ef); }} style={{ background: 'transparent', border: 'none', fontSize: 18, cursor: 'pointer' }}>{ef}</button>
             ))}
           </div>
-          <div className="tg-ctx-card" onClick={(e) => e.stopPropagation()} style={{ right: 16, bottom: 64, background: appTheme.glassStrong }}>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setSendCtxMenu(null); setShowFormatBar((v) => !v); }}>Форматирование (Aa)</button>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setSendCtxMenu(null); sendTextOrSaveEdit(true); }}>🔇 Отправить без звука</button>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(60 * 1000)}>⏰ Через 1 минуту</button>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(5 * 60 * 1000)}>⏰ Через 5 минут</button>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(30 * 60 * 1000)}>⏰ Через 30 минут</button>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(60 * 60 * 1000)}>⏰ Через 1 час</button>
+          <div className="tg-ctx-card" onClick={(e) => e.stopPropagation()} style={{ right: 16, bottom: 54, background: appTheme.glassStrong }}>
+            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setSendCtxMenu(null); setShowFormatBar((v) => !v); }}>Форматирование</button>
+            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setSendCtxMenu(null); sendTextOrSaveEdit(true); }}>Без звука</button>
+            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(60 * 1000)}>Отложить (1 мин)</button>
+            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(5 * 60 * 1000)}>Отложить (5 мин)</button>
+            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => handleScheduleMessage(30 * 60 * 1000)}>Отложить (30 мин)</button>
           </div>
         </div>
       )}
 
-      {/* Non-dimming Chat Menu Popup */}
+      {/* Non-dimming Chat Menu ⋮ */}
       {chatCtxMenu && (
         <div className="tg-ctx-backdrop" onClick={() => setChatCtxMenu(null)}>
-          <div className="tg-ctx-card" onClick={(e) => e.stopPropagation()} style={{ right: 14, top: 88, width: 256, background: appTheme.glassStrong }}>
+          <div className="tg-ctx-card" onClick={(e) => e.stopPropagation()} style={{ right: 14, top: 82, width: 230, background: appTheme.glassStrong }}>
+            {partnerUid && (
+              <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setChatCtxMenu(null); startCall({ uid: partnerUid, nick: displayName, avatar: partner?.avatar, isVideo: true, chatId }); }}>
+                <Video size={15} /> Видеозвонок / Экран
+              </button>
+            )}
             {(chat.type === 'group' || chat.type === 'channel') && (
               <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setChatCtxMenu(null); onChangeRightDrawer('admin'); }}>
-                🛡️ Темы, Инвайты, Админы
+                Управление чатом
               </button>
             )}
             <button
@@ -1477,34 +1391,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 setChatCtxMenu(null);
                 const recent = messages.slice(-25).map((m) => `${m.author}: ${decodeMsgText(m.text)}`).filter((s) => s.length > 4).join('\n');
                 if (!recent) return showToast('Нет текстовых сообщений', undefined, 'info');
-                showToast('ИИ анализирует переписку...', undefined, 'info');
+                showToast('ИИ анализирует чат...', undefined, 'info');
                 try {
-                  const summary = await callAiHubProvider(`Сделай краткий пересказ:\n${recent}`, { maxChars: 700 });
-                  showDialog({ title: '✨ ИИ-пересказ чата', message: summary });
-                } catch (e: any) {
-                  showToast('Ошибка ИИ', e?.message || '', 'error');
-                }
+                  const summary = await callAiHubProvider(`Краткий пересказ:\n${recent}`, { maxChars: 700 });
+                  showDialog({ title: 'ИИ-пересказ', message: summary });
+                } catch (e: any) { showToast('Ошибка ИИ', e?.message || '', 'error'); }
               }}
             >
-              ✨ ИИ-пересказ переписки
+              ИИ-пересказ
             </button>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { const cur = chatSoundTones[chatId] || 'default'; const next = cur === 'default' ? 'crystal' : cur === 'crystal' ? 'retro' : cur === 'retro' ? 'silent' : 'default'; setChatSoundTone(chatId, next); showToast('Звук чата', next, 'info'); }}>
-              🔔 Звук: {chatSoundTones[chatId] || 'default'}
+            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { const cur = chatSoundTones[chatId] || 'default'; const next = cur === 'default' ? 'crystal' : cur === 'crystal' ? 'silent' : 'default'; setChatSoundTone(chatId, next); showToast('Звук чата', next, 'info'); }}>
+              Звук: {chatSoundTones[chatId] || 'default'}
             </button>
             <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setChatCtxMenu(null); desktopBridge.exportChat({ chatName: displayName, messages, format: 'html' }); }}>
-              📤 Экспорт в HTML (Python)
+              Экспорт в HTML
             </button>
             <button type="button" className="tg-ctx-row" style={{ color: appTheme.accent }} onClick={() => { setChatCtxMenu(null); const pass = window.prompt('Пароль для .ncvault:'); if (pass) desktopBridge.exportChat({ chatName: displayName, messages, format: 'ncvault', password: pass }); }}>
-              🔒 Экспорт AES-256 (.ncvault)
+              Экспорт AES-256
             </button>
             <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setChatCtxMenu(null); onOpenAiSettings(); }}>
-              ⚙️ Настройки ИИ Хаба
+              Настройки ИИ
             </button>
           </div>
         </div>
       )}
 
-      {/* Attach & PhotoEditor & PackPreview Modals */}
+      {/* Attach & PhotoEditor & PackPreview */}
       <AttachSheetModal
         visible={showAttachModal}
         canGiftPirozhki={!!partnerUid}
@@ -1528,14 +1440,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           setPhotoEditorUrl('');
           await pushChatMessage(
             {
-              ...buildBasePayload(),
-              type: 'photo',
-              photoUrl: meta.dataUrl,
-              caption: meta.caption,
-              text: meta.caption,
-              photoSpoiler: meta.spoiler,
-              captionAbove: meta.captionAbove,
-              selfDestructSec: meta.selfDestructSec || 0,
+              ...buildBasePayload(), type: 'photo', photoUrl: meta.dataUrl, caption: meta.caption,
+              text: meta.caption, photoSpoiler: meta.spoiler, captionAbove: meta.captionAbove, selfDestructSec: meta.selfDestructSec || 0,
             },
             meta.caption ? `📷 ${meta.caption}` : '📷 Фото'
           );
@@ -1547,30 +1453,28 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         stickerUrl={previewStickerUrl}
         customEmojiPackId={previewEmojiPackId}
         onClose={() => { setPreviewStickerUrl(''); setPreviewEmojiPackId(''); }}
-        onSendSticker={async (url, emoji) => pushChatMessage({ ...buildBasePayload(), type: 'sticker', stickerUrl: url, text: emoji || '✨ Стикер' }, '✨ Стикер')}
+        onSendSticker={async (url, emoji) => pushChatMessage({ ...buildBasePayload(), type: 'sticker', stickerUrl: url, text: emoji || '✨ Стикер' }, 'Стикер')}
         onSelectCustomEmoji={(tok) => handleTextChange(`${text}${tok}`)}
       />
 
-      {/* Quote Part Modal */}
       {quoteModalMsg && (
-        <div onClick={() => setQuoteModalMsg(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 1300, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <div onClick={(e) => e.stopPropagation()} style={{ width: 380, background: appTheme.glassStrong, borderRadius: 18, padding: 16, border: `1px solid ${appTheme.border}` }}>
-            <div style={{ color: appTheme.text, fontWeight: 800, marginBottom: 8 }}>✂️ Цитировать фрагмент</div>
-            <textarea rows={3} value={quoteText} onChange={(e) => setQuoteText(e.target.value)} style={{ width: '100%', padding: 9, borderRadius: 10, background: appTheme.glassInput, border: `1px solid ${appTheme.border}`, color: appTheme.text, marginBottom: 10 }} />
-            <button type="button" onClick={() => { setReplyTo({ id: quoteModalMsg.id, author: quoteModalMsg.author || 'Пользователь', text: decodeMsgText(quoteModalMsg.text), quote: quoteText.trim() }); setQuoteModalMsg(null); }} style={{ width: '100%', padding: 9, borderRadius: 10, border: 'none', background: appTheme.accent, color: '#000', fontWeight: 800, cursor: 'pointer' }}>
-              Применить цитату
+        <div onClick={() => setQuoteModalMsg(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 1300, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ width: 380, background: appTheme.glassStrong, borderRadius: 16, padding: 16, border: `1px solid ${appTheme.border}` }}>
+            <div style={{ color: appTheme.text, fontWeight: 700, marginBottom: 8 }}>Цитировать фрагмент</div>
+            <textarea rows={3} value={quoteText} onChange={(e) => setQuoteText(e.target.value)} style={{ width: '100%', padding: 9, borderRadius: 10, background: appTheme.glassInput, border: 'none', color: appTheme.text, marginBottom: 10 }} />
+            <button type="button" onClick={() => { setReplyTo({ id: quoteModalMsg.id, author: quoteModalMsg.author || 'Пользователь', text: decodeMsgText(quoteModalMsg.text), quote: quoteText.trim() }); setQuoteModalMsg(null); }} style={{ width: '100%', padding: 9, borderRadius: 10, border: 'none', background: appTheme.accent, color: '#0e1621', fontWeight: 700, cursor: 'pointer' }}>
+              Применить
             </button>
           </div>
         </div>
       )}
 
-      {/* Forward Modal */}
       {forwardMsg && (
-        <div onClick={() => setForwardMsg(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 1300, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <div onClick={(e) => e.stopPropagation()} style={{ width: 380, maxHeight: '75vh', background: appTheme.glassStrong, borderRadius: 18, padding: 16, border: `1px solid ${appTheme.border}`, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div onClick={() => setForwardMsg(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 1300, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ width: 360, maxHeight: '72vh', background: appTheme.glassStrong, borderRadius: 16, padding: 16, border: `1px solid ${appTheme.border}`, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: appTheme.text, fontWeight: 800 }}>↪️ Переслать сообщение</span>
-              <label style={{ fontSize: 11.5, color: appTheme.textSub }}><input type="checkbox" checked={hideFwdAuthor} onChange={(e) => setHideFwdAuthor(e.target.checked)} /> Скрыть автора</label>
+              <span style={{ color: appTheme.text, fontWeight: 700 }}>Переслать</span>
+              <label style={{ fontSize: 11.5, color: appTheme.textSub }}><input type="checkbox" checked={hideFwdAuthor} onChange={(e) => setHideFwdAuthor(e.target.checked)} /> Без автора</label>
             </div>
             <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
               {chats.map((c) => {
@@ -1587,9 +1491,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       });
                       setForwardMsg(null);
                       setActiveChatId(c.id);
-                      showToast('Переслано', nm, 'success');
                     }}
-                    style={{ padding: '8px 10px', borderRadius: 10, border: 'none', background: 'rgba(255,255,255,0.05)', color: appTheme.text, textAlign: 'left', cursor: 'pointer', fontWeight: 600 }}
+                    className="tg-ctx-row"
+                    style={{ color: appTheme.text }}
                   >
                     {nm}
                   </button>
@@ -1600,12 +1504,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Reactions / Views Detail Modal */}
       {reactionsDetailMsg && (
-        <div onClick={() => setReactionsDetailMsg(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 1300, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <div onClick={(e) => e.stopPropagation()} style={{ width: 340, background: appTheme.glassStrong, borderRadius: 18, padding: 16, border: `1px solid ${appTheme.border}` }}>
-            <div style={{ color: appTheme.text, fontWeight: 800, marginBottom: 8 }}>👁️ Прочтения и реакции</div>
-            <div style={{ color: appTheme.textSub, fontSize: 12.5, marginBottom: 8 }}>Просмотров: {Object.keys(reactionsDetailMsg.views || {}).length}</div>
+        <div onClick={() => setReactionsDetailMsg(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 1300, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ width: 320, background: appTheme.glassStrong, borderRadius: 16, padding: 16, border: `1px solid ${appTheme.border}` }}>
+            <div style={{ color: appTheme.text, fontWeight: 700, marginBottom: 8 }}>Просмотры: {Object.keys(reactionsDetailMsg.views || {}).length}</div>
             {Object.entries(reactionsDetailMsg.reactions || {}).map(([em, uMap]) => (
               <div key={em} style={{ color: appTheme.text, fontSize: 12.5, marginBottom: 4 }}>
                 {em}: {Object.keys(uMap || {}).map((u) => usersMap[u]?.nick || u).join(', ')}
@@ -1615,11 +1517,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Scheduled Messages Queue Modal */}
       {showSchedList && (
-        <div onClick={() => setShowSchedList(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', zIndex: 1300, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <div onClick={(e) => e.stopPropagation()} style={{ width: 380, background: appTheme.glassStrong, borderRadius: 18, padding: 16, border: `1px solid ${appTheme.border}` }}>
-            <div style={{ color: appTheme.text, fontWeight: 800, marginBottom: 10 }}>⏰ Отложенные ({scheduledMsgs.length})</div>
+        <div onClick={() => setShowSchedList(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 1300, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ width: 360, background: appTheme.glassStrong, borderRadius: 16, padding: 16, border: `1px solid ${appTheme.border}` }}>
+            <div style={{ color: appTheme.text, fontWeight: 700, marginBottom: 10 }}>Отложенные ({scheduledMsgs.length})</div>
             {scheduledMsgs.map((s) => (
               <div key={s.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '7px 0', borderBottom: `1px solid ${appTheme.border}` }}>
                 <div style={{ color: appTheme.text, fontSize: 12.5 }}>{s.preview} · {formatTime(s.sendAt)}</div>
