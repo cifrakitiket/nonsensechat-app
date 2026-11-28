@@ -55,7 +55,7 @@ import { EmojiStickerDrawer } from './EmojiStickerDrawer';
 import { StickerPackPreviewModal } from './StickerPackPreviewModal';
 import { PhotoEditorModal, PhotoSendMeta } from './PhotoEditorModal';
 import { AttachSheetModal } from './AttachSheetModal';
-import { GroupVoiceRoomBanner } from './CallsAndVoiceOverlay';
+import { LiveGroupCallBanner } from './GroupCallOverlay';
 import { RightDrawerMode } from './RightInfoDrawer';
 import { desktopBridge } from '@/services/desktopBridge';
 
@@ -97,6 +97,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     recentCustomEmojis,
     customEmojiMap,
     startCall,
+    startGroupCall,
     callAiHubProvider,
     unlockPaidPostWithPirozhki,
     globalAudioTrack,
@@ -670,12 +671,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           >
             <Search size={17} />
           </button>
-          {partnerUid && (
+          {(partnerUid || chat.type === 'group' || chat.type === 'channel') && (
             <button
               type="button"
-              onClick={() => startCall({ uid: partnerUid, nick: displayName, avatar: partner?.avatar, isVideo: false, chatId })}
+              onClick={() =>
+                partnerUid
+                  ? startCall({ uid: partnerUid, nick: displayName, avatar: partner?.avatar, isVideo: false, chatId })
+                  : startGroupCall({ chatId, chatName: displayName, avatar: chat.avatar, initialVideo: false })
+              }
               className="tg-icon-btn"
-              title="Позвонить"
+              title={partnerUid ? 'Позвонить' : 'Групповой звонок'}
               style={{ color: appTheme.textSub }}
             >
               <Phone size={17} />
@@ -769,7 +774,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {chat.type === 'group' && <GroupVoiceRoomBanner chatId={chatId} />}
+      {(chat.type === 'group' || chat.type === 'channel') && (
+        <LiveGroupCallBanner chatId={chatId} chatName={displayName} avatar={chat.avatar} />
+      )}
 
       {/* Multi-Select Toolbar */}
       {selectionMode && (
@@ -1565,9 +1572,33 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               </button>
             )}
             {(chat.type === 'group' || chat.type === 'channel') && (
-              <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setChatCtxMenu(null); onChangeRightDrawer('admin'); }}>
-                Управление чатом
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="tg-ctx-row"
+                  style={{ color: appTheme.text }}
+                  onClick={() => {
+                    setChatCtxMenu(null);
+                    startGroupCall({ chatId, chatName: displayName, avatar: chat.avatar, initialVideo: false });
+                  }}
+                >
+                  <Phone size={15} /> Групповой звонок
+                </button>
+                <button
+                  type="button"
+                  className="tg-ctx-row"
+                  style={{ color: appTheme.text }}
+                  onClick={() => {
+                    setChatCtxMenu(null);
+                    startGroupCall({ chatId, chatName: displayName, avatar: chat.avatar, initialVideo: true });
+                  }}
+                >
+                  <Video size={15} /> Групповой видеозвонок
+                </button>
+                <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setChatCtxMenu(null); onChangeRightDrawer('admin'); }}>
+                  Управление чатом
+                </button>
+              </>
             )}
             <button
               type="button"

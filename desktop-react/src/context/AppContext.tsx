@@ -175,6 +175,9 @@ interface AppContextValue {
   activeCallPeer: { uid: string; nick: string; avatar?: string; isVideo: boolean; chatId?: string } | null;
   startCall: (peer: { uid: string; nick: string; avatar?: string; isVideo: boolean; chatId?: string }) => void;
   endActiveCallTrigger: () => void;
+  activeGroupCall: { chatId: string; chatName: string; avatar?: string; initialVideo?: boolean; _reqAt?: number } | null;
+  startGroupCall: (opts: { chatId: string; chatName: string; avatar?: string; initialVideo?: boolean }) => void;
+  endGroupCallTrigger: () => void;
   powerSaveMode: boolean;
   setPowerSaveMode: (val: boolean) => void;
   enterToSend: boolean;
@@ -299,6 +302,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     avatar?: string;
     isVideo: boolean;
     chatId?: string;
+  } | null>(null);
+  const [activeGroupCall, setActiveGroupCall] = useState<{
+    chatId: string;
+    chatName: string;
+    avatar?: string;
+    initialVideo?: boolean;
+    _reqAt?: number;
   } | null>(null);
 
   const [powerSaveMode, setPowerSaveModeState] = useState<boolean>(Boolean(initialPrefs.powerSaveMode));
@@ -1049,6 +1059,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
   const endActiveCallTrigger = () => setActiveCallPeer(null);
 
+  const startGroupCall = (opts: { chatId: string; chatName: string; avatar?: string; initialVideo?: boolean }) => {
+    setActiveGroupCall({ ...opts, _reqAt: Date.now() });
+  };
+  const endGroupCallTrigger = () => setActiveGroupCall(null);
+
   const setPowerSaveMode = (val: boolean) => setPowerSaveModeState(val);
   const setEnterToSend = (val: boolean) => setEnterToSendState(val);
   const setScreenProtection = (val: boolean) => setScreenProtectionState(val);
@@ -1590,6 +1605,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         personalNotes, setPersonalNote, favoriteStickers, recentStickers,
         toggleFavoriteSticker, pushRecentSticker, markAllChatsRead, toggleBlockUser, setPrivacyLastSeen,
         activeCallPeer, startCall, endActiveCallTrigger,
+        activeGroupCall, startGroupCall, endGroupCallTrigger,
         powerSaveMode, setPowerSaveMode, enterToSend, setEnterToSend,
         screenProtection, setScreenProtection, isAfk, systemDndBusy,
         quickTemplates, saveQuickTemplate, deleteQuickTemplate,

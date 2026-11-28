@@ -7,6 +7,7 @@ import { ChatWorkspace } from '@/components/ChatWorkspace';
 import { RightInfoDrawer, RightDrawerMode } from '@/components/RightInfoDrawer';
 import { AuthScreen } from '@/components/AuthScreen';
 import { CallsHistoryPane, WebRTCCallOverlay } from '@/components/CallsAndVoiceOverlay';
+import { GroupCallOverlay } from '@/components/GroupCallOverlay';
 import {
   CustomFolderModal,
   GlobalSearchModal,
@@ -179,6 +180,7 @@ const DesktopShell: React.FC = () => {
       )}
 
       <WebRTCCallOverlay />
+      <GroupCallOverlay />
       <GlobalSearchModal visible={showGlobalSearch} onClose={() => setShowGlobalSearch(false)} />
       <NewChatModal visible={showNewChat} onClose={() => setShowNewChat(false)} />
       <PirozhkiStoreModal visible={showStore} onClose={() => setShowStore(false)} />
