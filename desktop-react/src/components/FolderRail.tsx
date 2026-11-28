@@ -70,6 +70,7 @@ export const FolderRail: React.FC<FolderRailProps> = ({
     openAiHubChat,
     showToast,
     updateState,
+    openUpdateModal,
     checkForUpdates,
     installUpdate,
   } = useApp();
@@ -263,8 +264,8 @@ export const FolderRail: React.FC<FolderRailProps> = ({
         {updateState.status === 'downloaded' && (
           <button
             type="button"
-            onClick={() => installUpdate()}
-            title={`Перезапустить и обновить до v${updateState.availableVersion}`}
+            onClick={() => openUpdateModal()}
+            title={`Доступно обновление v${updateState.availableVersion}`}
             style={{
               width: 58,
               padding: '8px 2px',
@@ -285,9 +286,33 @@ export const FolderRail: React.FC<FolderRailProps> = ({
             <span style={{ fontSize: 9.5, fontWeight: 800 }}>Обновить</span>
           </button>
         )}
+        {updateState.status === 'available' && (
+          <button
+            type="button"
+            onClick={() => openUpdateModal()}
+            title={`Доступно обновление v${updateState.availableVersion}`}
+            style={{
+              width: 58,
+              padding: '8px 2px',
+              borderRadius: 10,
+              border: `1px solid ${appTheme.accent}66`,
+              background: appTheme.accentSoft,
+              color: appTheme.accent,
+              cursor: 'pointer',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 3,
+              marginTop: 4,
+            }}
+          >
+            <ArrowDownCircle size={17} />
+            <span style={{ fontSize: 9.5, fontWeight: 700 }}>v{updateState.availableVersion}</span>
+          </button>
+        )}
         {updateState.status === 'downloading' && (
           <div
-            onClick={() => onOpenSettings('pc')}
+            onClick={() => openUpdateModal()}
             title={`Загрузка обновления v${updateState.availableVersion}: ${updateState.progress}%`}
             style={{
               width: 58,
@@ -469,7 +494,8 @@ export const FolderRail: React.FC<FolderRailProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (updateState.status === 'downloaded') installUpdate();
+                  setDrawerOpen(false);
+                  if (updateState.status === 'downloaded' || updateState.status === 'available' || updateState.status === 'downloading') openUpdateModal();
                   else checkForUpdates(false);
                 }}
                 style={{ background: 'transparent', border: 'none', color: appTheme.accent, fontSize: 11.5, fontWeight: 600, cursor: 'pointer', padding: 0 }}

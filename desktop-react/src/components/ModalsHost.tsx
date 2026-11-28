@@ -685,7 +685,7 @@ export const SettingsAndEngineModal: React.FC<{ visible: boolean; initialTab?: '
                       {updateState.status === 'downloaded' && `Версия v${updateState.availableVersion} загружена и готова к установке`}
                       {updateState.status === 'available' && `Доступна новая версия v${updateState.availableVersion}`}
                       {updateState.status === 'up-to-date' && 'Установлена самая свежая версия'}
-                      {updateState.status === 'idle' && 'Фоновые проверки каждые 2 часа (VK Cloud + GitHub Releases)'}
+                      {updateState.status === 'idle' && 'Источник: VK Cloud S3 · автопроверка каждые 2 часа'}
                       {updateState.status === 'error' && (updateState.error || 'Не удалось проверить обновление')}
                     </div>
                   </div>

@@ -240,6 +240,9 @@ interface AppContextValue {
   setToastPosition: (pos: 'bottom-right' | 'top-right') => void;
   sendTestNotification: () => void;
   updateState: DesktopUpdateState;
+  updateModalOpen: boolean;
+  openUpdateModal: () => void;
+  dismissUpdateModal: (rememberDismiss?: boolean) => void;
   checkForUpdates: (silent?: boolean) => Promise<void>;
   downloadUpdate: () => Promise<void>;
   installUpdate: () => Promise<void>;
@@ -320,7 +323,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [updateState, setUpdateState] = useState<DesktopUpdateState>({
     status: 'idle',
-    currentVersion: '3.1.0',
+    currentVersion: '3.1.1',
     availableVersion: '',
     notes: '',
     publishedAt: '',
@@ -334,6 +337,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lastCheckedAt: 0,
     error: '',
   });
+  const [updateModalOpen, setUpdateModalOpen] = useState<boolean>(false);
+  const promptedUpdateVerRef = useRef<string>('');
   const [isAfk, setIsAfk] = useState<boolean>(false);
   const [systemDndBusy, setSystemDndBusy] = useState<boolean>(false);
   const [quickTemplates, setQuickTemplates] = useState<QuickTemplateItem[]>(
@@ -450,14 +455,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     desktopBridge.setToastConfig({ customOverlay: customToastEnabled, position: toastPosition });
   }, [customToastEnabled, toastPosition]);
 
-  // Subscribe to Telegram-style Auto-Updater state from Electron main process
+  // Subscribe to Telegram/Android-style Auto-Updater state from Electron main process
   useEffect(() => {
-    desktopBridge.getUpdateState().then((st) => {
-      if (st) setUpdateState(st);
-    });
-    const offUpdate = desktopBridge.onUpdateState((st) => {
-      if (st) setUpdateState(st);
-    });
+    const syncAndMaybePrompt = (st: DesktopUpdateState | null) => {
+      if (!st) return;
+      setUpdateState(st);
+      if (st.availableVersion && (st.status === 'available' || st.status === 'downloaded')) {
+        let dismissed = '';
+        try { dismissed = localStorage.getItem('nc_dismissed_desktop_ver') || ''; } catch {}
+        if (dismissed !== st.availableVersion && promptedUpdateVerRef.current !== st.availableVersion) {
+          promptedUpdateVerRef.current = st.availableVersion;
+          setUpdateModalOpen(true);
+        }
+      }
+    };
+    desktopBridge.getUpdateState().then(syncAndMaybePrompt);
+    const offUpdate = desktopBridge.onUpdateState(syncAndMaybePrompt);
     return () => offUpdate();
   }, []);
 
@@ -1544,12 +1557,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
+  const openUpdateModal = () => setUpdateModalOpen(true);
+
+  const dismissUpdateModal = (rememberDismiss = true) => {
+    setUpdateModalOpen(false);
+    if (rememberDismiss && updateState.availableVersion) {
+      try { localStorage.setItem('nc_dismissed_desktop_ver', updateState.availableVersion); } catch {}
+    }
+  };
+
   const checkForUpdates = async (silent = false) => {
+    if (!silent) {
+      promptedUpdateVerRef.current = '';
+      try { localStorage.removeItem('nc_dismissed_desktop_ver'); } catch {}
+    }
     const st = await desktopBridge.checkForUpdates(silent);
     if (st) setUpdateState(st);
     if (!silent && st) {
-      if (st.status === 'up-to-date') {
-        showToast('Установлена актуальная версия', `NonsenseChat Desktop v${st.currentVersion}`, 'success');
+      if (st.status === 'available' || st.status === 'downloading' || st.status === 'downloaded') {
+        if (st.availableVersion) promptedUpdateVerRef.current = st.availableVersion;
+        setUpdateModalOpen(true);
+      } else if (st.status === 'up-to-date') {
+        showToast('Обновления', `У вас установлена последняя версия v${st.currentVersion} ✓`, 'success');
       } else if (st.status === 'error') {
         showToast('Не удалось проверить обновления', st.error || 'Проверьте подключение к сети', 'error');
       }
@@ -1620,7 +1649,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         customEmojiMap, lastWheelSpinAt, claimDailyWheelBonus, grantPirozhkiToUser,
         creatorAddFriendDirect, removeMyPrefix,
         customToastEnabled, setCustomToastEnabled, toastPosition, setToastPosition, sendTestNotification,
-        updateState, checkForUpdates, downloadUpdate, installUpdate, setAutoDownloadUpdates,
+        updateState, updateModalOpen, openUpdateModal, dismissUpdateModal, checkForUpdates, downloadUpdate, installUpdate, setAutoDownloadUpdates,
         saveChatScroll, getChatScroll,
       }}
     >

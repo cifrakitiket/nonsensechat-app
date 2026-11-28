@@ -1,7 +1,7 @@
 {
   "name": "nonsense-chat",
   "productName": "Nonsense Chat",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "NonsenseChat Desktop v3.0 — Multi-Language Telegram Desktop Port",
   "author": "Nonsense Chat Team",
   "main": "main.js",

@@ -200,13 +200,20 @@ function normalizeManifest(raw, isPackagedAsar) {
     sha256 = raw.setupSha256 || raw.sha256 || '';
   }
 
+  const sizeForKind =
+    kind === 'asar'
+      ? Number(raw.asarSize || raw.fileSize || raw.size || 0)
+      : kind === 'zip'
+      ? Number(raw.zipSize || raw.fileSize || raw.size || 0)
+      : Number(raw.setupSize || raw.fileSize || raw.size || 0);
+
   if (!downloadUrl || !String(downloadUrl).startsWith('http')) return null;
   return {
     version: ver,
     kind,
     downloadUrl: String(downloadUrl),
     sha256: String(sha256 || ''),
-    fileSize: Number(raw.fileSize || raw.size || 0),
+    fileSize: sizeForKind,
     notes: String(raw.notes || raw.releaseNotes || ''),
     publishedAt: String(raw.publishedAt || '')
   };
@@ -254,10 +261,29 @@ function normalizeGitHubReleases(list, isPackagedAsar) {
   return out;
 }
 
+function resolveInstalledVersion(app, overrideVersion) {
+  const candidates = [];
+  if (overrideVersion) candidates.push(formatVersion(overrideVersion));
+  try {
+    const appVer = app.getVersion();
+    if (appVer) candidates.push(formatVersion(appVer));
+  } catch (_) {}
+  try {
+    // On Windows Electron app.getVersion() reads EXE PE ProductVersion even after delta app.asar swap
+    const pkgRaw = fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8');
+    const pkgVer = JSON.parse(pkgRaw)?.version;
+    if (pkgVer) candidates.push(formatVersion(pkgVer));
+  } catch (_) {}
+  const valid = candidates.filter((v) => parseSemver(v));
+  if (valid.length === 0) return '3.1.0';
+  valid.sort((a, b) => compareSemver(b, a));
+  return valid[0];
+}
+
 class DesktopAutoUpdater {
   constructor(options) {
     this.app = options.app;
-    this.currentVersion = formatVersion(options.currentVersion || this.app.getVersion() || '3.1.0');
+    this.currentVersion = resolveInstalledVersion(this.app, options.currentVersion);
     this.onStateChange = options.onStateChange || (() => {});
     this.onNotify = options.onNotify || (() => {});
     this.onBeforeQuitForInstall = options.onBeforeQuitForInstall || (() => {});

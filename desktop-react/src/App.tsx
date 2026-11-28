@@ -8,6 +8,7 @@ import { RightInfoDrawer, RightDrawerMode } from '@/components/RightInfoDrawer';
 import { AuthScreen } from '@/components/AuthScreen';
 import { CallsHistoryPane, WebRTCCallOverlay } from '@/components/CallsAndVoiceOverlay';
 import { GroupCallOverlay } from '@/components/GroupCallOverlay';
+import { DesktopUpdateModal } from '@/components/DesktopUpdateModal';
 import {
   CustomFolderModal,
   GlobalSearchModal,
@@ -55,7 +56,9 @@ const DesktopShell: React.FC = () => {
       if (ev.action === 'global-search') setShowGlobalSearch(true);
     });
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key.toLowerCase() === 'k') {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const inEditor = tag === 'TEXTAREA' || tag === 'INPUT' || (e.target as HTMLElement | null)?.isContentEditable;
+      if (e.ctrlKey && e.code === 'KeyK' && !inEditor) {
         e.preventDefault();
         setShowGlobalSearch((v) => !v);
       } else if (e.ctrlKey && e.key === 'Tab') {
@@ -181,6 +184,7 @@ const DesktopShell: React.FC = () => {
 
       <WebRTCCallOverlay />
       <GroupCallOverlay />
+      <DesktopUpdateModal />
       <GlobalSearchModal visible={showGlobalSearch} onClose={() => setShowGlobalSearch(false)} />
       <NewChatModal visible={showNewChat} onClose={() => setShowNewChat(false)} />
       <PirozhkiStoreModal visible={showStore} onClose={() => setShowStore(false)} />
