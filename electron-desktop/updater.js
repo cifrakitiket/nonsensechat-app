@@ -397,7 +397,8 @@ class DesktopAutoUpdater {
     try {
       const files = fs.readdirSync(this.updatesDir);
       for (const f of files) {
-        if (!f.endsWith('.ready')) {
+        if (f === 'apply.log') continue;
+        if (!f.endsWith('.ready') || this.state.justUpdated) {
           try { fs.unlinkSync(path.join(this.updatesDir, f)); } catch (_) {}
         }
       }
@@ -604,72 +605,101 @@ class DesktopAutoUpdater {
       throw new Error('Автоустановка работает в собранном приложении Nonsense Chat.exe');
     }
 
-    const exePath = process.execPath;
+    const exePath = this._execPathOverride || process.execPath;
+    const resourcesDir = this._resourcesPathOverride || process.resourcesPath;
     const appDir = path.dirname(exePath);
     const pid = process.pid;
-    const scriptPath = path.join(os.tmpdir(), `nc_apply_update_${Date.now()}.ps1`);
-    const esc = (s) => String(s).replace(/'/g, "''");
+    const ver = availableVersion || 'new';
+    const stamp = Date.now();
+    const cmdPath = path.join(this.updatesDir, `nc_apply_update_${stamp}.cmd`);
+    const vbsPath = path.join(this.updatesDir, `nc_launch_update_${stamp}.vbs`);
+    const logPath = path.join(this.updatesDir, 'apply.log');
 
-    let psBody = `$ErrorActionPreference = 'SilentlyContinue'\n`;
-    psBody += `try { Wait-Process -Id ${pid} -Timeout 25 } catch {}\n`;
-    psBody += `Start-Sleep -Milliseconds 350\n`;
+    const lines = [
+      '@echo off',
+      'chcp 65001 >nul',
+      `echo [%DATE% %TIME%] Start update to v${ver} (kind=${kind}, pid=${pid}) > "${logPath}"`,
+      'for /L %%w in (1,1,24) do (',
+      `  tasklist /FI "PID eq ${pid}" 2>nul | find "${pid}" >nul || goto :NC_PROC_EXITED`,
+      '  ping 127.0.0.1 -n 2 >nul',
+      ')',
+      ':NC_PROC_EXITED',
+      'ping 127.0.0.1 -n 2 >nul'
+    ];
 
     if (kind === 'exe') {
-      const setupDest = path.join(this.updatesDir, `NonsenseChat-Setup-${availableVersion || 'new'}.exe`);
-      psBody += `Copy-Item -Force '${esc(readyFilePath)}' '${esc(setupDest)}'\n`;
-      psBody += `$p = Start-Process -FilePath '${esc(setupDest)}' -ArgumentList '/S' -PassThru\n`;
-      psBody += `if ($p) { try { $p.WaitForExit(120000) | Out-Null } catch {} }\n`;
-      psBody += `if (Test-Path '${esc(exePath)}') { Start-Process -FilePath '${esc(exePath)}' -ArgumentList '--updated=${esc(availableVersion)}' }\n`;
+      const setupDest = path.join(this.updatesDir, `NonsenseChat-Setup-${ver}.exe`);
+      lines.push(
+        `copy /Y "${readyFilePath}" "${setupDest}" >> "${logPath}" 2>&1`,
+        `call "${setupDest}" /S >> "${logPath}" 2>&1`,
+        `echo [%DATE% %TIME%] setup exit=%ERRORLEVEL% >> "${logPath}"`,
+        `if exist "${exePath}" start "" "${exePath}" --updated=${ver}`
+      );
     } else if (kind === 'zip') {
-      const extractDir = path.join(this.updatesDir, `extracted_${Date.now()}`);
-      psBody += `Add-Type -AssemblyName System.IO.Compression.FileSystem\n`;
-      psBody += `if (Test-Path '${esc(extractDir)}') { Remove-Item -Recurse -Force '${esc(extractDir)}' }\n`;
-      psBody += `[System.IO.Compression.ZipFile]::ExtractToDirectory('${esc(readyFilePath)}', '${esc(extractDir)}')\n`;
-      psBody += `$srcRoot = '${esc(extractDir)}'\n`;
-      psBody += `$nested = Get-ChildItem -Path $srcRoot -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'Nonsense Chat.exe') } | Select-Object -First 1\n`;
-      psBody += `if ($nested) { $srcRoot = $nested.FullName }\n`;
-      psBody += `robocopy $srcRoot '${esc(appDir)}' /E /IS /IT /R:5 /W:1 | Out-Null\n`;
-      psBody += `Remove-Item -Recurse -Force '${esc(extractDir)}'\n`;
-      psBody += `Remove-Item -Force '${esc(readyFilePath)}'\n`;
-      psBody += `Start-Process -FilePath '${esc(exePath)}' -ArgumentList '--updated=${esc(availableVersion)}'\n`;
+      const extractDir = path.join(this.updatesDir, `extracted_${stamp}`);
+      const psCmd = `if (Test-Path '${extractDir}') { Remove-Item -Recurse -Force '${extractDir}' }; Expand-Archive -LiteralPath '${readyFilePath}' -DestinationPath '${extractDir}' -Force`;
+      lines.push(
+        `powershell -NoProfile -ExecutionPolicy Bypass -Command "${psCmd}" >> "${logPath}" 2>&1`,
+        `robocopy "${extractDir}" "${appDir}" /E /IS /IT /R:5 /W:1 >nul 2>>"${logPath}"`,
+        `rmdir /S /Q "${extractDir}" >nul 2>&1`,
+        `del /F /Q "${readyFilePath}" >nul 2>&1`,
+        `start "" "${exePath}" --updated=${ver}`
+      );
     } else {
-      // Delta app.asar hot-swap
-      const targetAsar = path.join(process.resourcesPath, 'app.asar');
-      const bakAsar = path.join(process.resourcesPath, 'app.asar.bak');
-      psBody += `$target = '${esc(targetAsar)}'\n`;
-      psBody += `$ready = '${esc(readyFilePath)}'\n`;
-      psBody += `$bak = '${esc(bakAsar)}'\n`;
-      psBody += `for ($i = 0; $i -lt 25; $i++) {\n`;
-      psBody += `  try {\n`;
-      psBody += `    if (Test-Path $target) { Copy-Item -Force $target $bak }\n`;
-      psBody += `    Move-Item -Force $ready $target -ErrorAction Stop\n`;
-      psBody += `    break\n`;
-      psBody += `  } catch { Start-Sleep -Milliseconds 250 }\n`;
-      psBody += `}\n`;
-      psBody += `if (-not (Test-Path $target) -and (Test-Path $bak)) { Copy-Item -Force $bak $target }\n`;
-      psBody += `Start-Process -FilePath '${esc(exePath)}' -ArgumentList '--updated=${esc(availableVersion)}'\n`;
+      const targetAsar = path.join(resourcesDir, 'app.asar');
+      const bakAsar = path.join(resourcesDir, 'app.asar.bak');
+      lines.push(
+        `set "TARGET=${targetAsar}"`,
+        `set "READY=${readyFilePath}"`,
+        `set "BAK=${bakAsar}"`,
+        'for /L %%i in (1,1,30) do (',
+        '  if exist "%TARGET%" copy /Y "%TARGET%" "%BAK%" >nul 2>>"' + logPath + '"',
+        '  move /Y "%READY%" "%TARGET%" >nul 2>>"' + logPath + '" && goto :NC_ASAR_DONE',
+        '  copy /Y "%READY%" "%TARGET%" >nul 2>>"' + logPath + '" && (',
+        '    del /F /Q "%READY%" >nul 2>&1',
+        '    goto :NC_ASAR_DONE',
+        '  )',
+        '  ping 127.0.0.1 -n 2 >nul',
+        ')',
+        ':NC_ASAR_DONE',
+        'if not exist "%TARGET%" if exist "%BAK%" copy /Y "%BAK%" "%TARGET%" >nul 2>>"' + logPath + '"',
+        `echo [%DATE% %TIME%] Swap finished (readyExists=%ERRORLEVEL%), launching exe >> "${logPath}"`,
+        `start "" "${exePath}" --updated=${ver}`
+      );
     }
 
-    psBody += `Remove-Item -Force '${esc(scriptPath)}'\n`;
+    lines.push(`del /F /Q "${vbsPath}" >nul 2>&1`);
+    fs.writeFileSync(cmdPath, lines.join('\r\n') + '\r\n', 'utf8');
 
-    // Write UTF-8 with BOM so Windows PowerShell 5.1 reads non-ASCII user paths cleanly
-    fs.writeFileSync(scriptPath, '\uFEFF' + psBody, 'utf8');
+    const vbsEscapedCmd = cmdPath.replace(/"/g, '""');
+    const vbsText = `CreateObject("WScript.Shell").Run "cmd.exe /c ""${vbsEscapedCmd}""", 0, False\r\n`;
+    const vbsBuf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(vbsText, 'utf16le')]);
+    fs.writeFileSync(vbsPath, vbsBuf);
 
-    const child = spawn(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
-      {
+    let quitStarted = false;
+    const triggerQuit = () => {
+      if (quitStarted) return;
+      quitStarted = true;
+      try { this.onBeforeQuitForInstall(); } catch (_) {}
+      try { this.app.releaseSingleInstanceLock?.(); } catch (_) {}
+      setTimeout(() => {
+        try { this.app.quit(); } catch (_) {}
+      }, 60);
+    };
+
+    try {
+      const child = spawn('wscript.exe', ['//B', '//Nologo', vbsPath], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true
-      }
-    );
-    child.unref();
-
-    this.onBeforeQuitForInstall();
-    setTimeout(() => {
-      this.app.quit();
-    }, 80);
+      });
+      child.once('exit', triggerQuit);
+      child.once('error', triggerQuit);
+      child.unref();
+    } catch (_) {
+      triggerQuit();
+    }
+    setTimeout(triggerQuit, 700);
 
     return { restarting: true };
   }

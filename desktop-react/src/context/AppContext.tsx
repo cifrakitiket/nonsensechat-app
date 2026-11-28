@@ -323,7 +323,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [updateState, setUpdateState] = useState<DesktopUpdateState>({
     status: 'idle',
-    currentVersion: '3.1.2',
+    currentVersion: '3.1.3',
     availableVersion: '',
     notes: '',
     publishedAt: '',
