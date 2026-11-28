@@ -251,6 +251,7 @@ export interface NativeDesktopStatus {
   nodeVersion?: string;
   electronVersion?: string;
   chromiumVersion?: string;
+  gpu?: Record<string, string> | null;
   cpp?: Record<string, any>;
   python?: Record<string, any>;
   screenProtectionEnabled?: boolean;

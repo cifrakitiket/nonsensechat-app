@@ -323,7 +323,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [updateState, setUpdateState] = useState<DesktopUpdateState>({
     status: 'idle',
-    currentVersion: '3.1.3',
+    currentVersion: '3.1.4',
     availableVersion: '',
     notes: '',
     publishedAt: '',
@@ -402,45 +402,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => { chatsRef.current = chats; }, [chats]);
   useEffect(() => { pinCodeRef.current = pinCode; }, [pinCode]);
 
-  // Persist prefs locally
+  // Persist prefs locally (debounced so typing drafts / UI tweaks never block 60/120fps frames)
+  const prefsPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prefsSnapshotRef = useRef<string>('');
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        PREFS_STORAGE_KEY,
-        JSON.stringify({
-          pinnedChatIds,
-          mutedChatIds,
-          archivedChatIds,
-          markedUnreadIds,
-          drafts,
-          customFolders,
-          chatWallpaper,
-          chatFontSize,
-          pinCode,
-          personalNotes,
-          favoriteStickers,
-          recentStickers,
-          powerSaveMode,
-          enterToSend,
-          screenProtection,
-          quickTemplates,
-          chatSoundTones,
-          hiddenVaultChatIds,
-          vaultPasscode,
-          savedAccounts,
-          deviceSessionId,
-          aiSettings,
-          appLang,
-          clearVoiceConfig,
-          installedPackIds,
-          installedEmojiPackIds,
-          recentCustomEmojis,
-          lastWheelSpinAt,
-          customToastEnabled,
-          toastPosition,
-        })
-      );
-    } catch {}
+    const serialized = JSON.stringify({
+      pinnedChatIds,
+      mutedChatIds,
+      archivedChatIds,
+      markedUnreadIds,
+      drafts,
+      customFolders,
+      chatWallpaper,
+      chatFontSize,
+      pinCode,
+      personalNotes,
+      favoriteStickers,
+      recentStickers,
+      powerSaveMode,
+      enterToSend,
+      screenProtection,
+      quickTemplates,
+      chatSoundTones,
+      hiddenVaultChatIds,
+      vaultPasscode,
+      savedAccounts,
+      deviceSessionId,
+      aiSettings,
+      appLang,
+      clearVoiceConfig,
+      installedPackIds,
+      installedEmojiPackIds,
+      recentCustomEmojis,
+      lastWheelSpinAt,
+      customToastEnabled,
+      toastPosition,
+    });
+    prefsSnapshotRef.current = serialized;
+    if (prefsPersistTimerRef.current) clearTimeout(prefsPersistTimerRef.current);
+    prefsPersistTimerRef.current = setTimeout(() => {
+      prefsPersistTimerRef.current = null;
+      try { localStorage.setItem(PREFS_STORAGE_KEY, prefsSnapshotRef.current); } catch {}
+    }, 450);
   }, [
     pinnedChatIds, mutedChatIds, archivedChatIds, markedUnreadIds, drafts, customFolders,
     chatWallpaper, chatFontSize, pinCode, personalNotes, favoriteStickers, recentStickers,
@@ -449,6 +452,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     clearVoiceConfig, installedPackIds, installedEmojiPackIds, recentCustomEmojis, lastWheelSpinAt,
     customToastEnabled, toastPosition,
   ]);
+
+  useEffect(() => {
+    const flushPrefs = () => {
+      if (prefsPersistTimerRef.current) {
+        clearTimeout(prefsPersistTimerRef.current);
+        prefsPersistTimerRef.current = null;
+        try {
+          if (prefsSnapshotRef.current) localStorage.setItem(PREFS_STORAGE_KEY, prefsSnapshotRef.current);
+        } catch {}
+      }
+    };
+    window.addEventListener('beforeunload', flushPrefs);
+    return () => {
+      window.removeEventListener('beforeunload', flushPrefs);
+      flushPrefs();
+    };
+  }, []);
 
   // Sync overlay notification settings with Electron main process
   useEffect(() => {

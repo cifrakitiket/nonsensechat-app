@@ -1,13 +1,13 @@
 {
-  "version": "3.1.3",
+  "version": "3.1.4",
   "asarUrl": "https://hb.vkcs.cloud/noname/nonsensechat-desktop.asar",
-  "asarSha256": "16f073b556cf227fcc920f3d17c434ad397e608f5f128102aa31fc0b8281f9bd",
-  "asarSize": 3616469,
+  "asarSha256": "ce267e88fec95e0ff158aec5db0587b223af07dc1b7a65a4b0da580b2aaa4009",
+  "asarSize": 3621982,
   "setupUrl": "https://hb.vkcs.cloud/noname/NonsenseChat-Setup.exe",
-  "setupSha256": "332cb338da745b0d58ca1bc04999edff1d393de1559f1c4eccb63d0297ca30e8",
-  "setupSize": 82795393,
-  "fileSize": 3616469,
-  "notes": "• Исправлено автообновление и перезапуск на Windows (мгновенная подмена без блокировки PowerShell)\n• Устранена ошибка write EOF при выходе и обновлении\n• Групповые голосовые/видеозвонки, умные контекстные окна и мини-редактор текста со спойлерами",
-  "releaseNotes": "• Исправлено автообновление и перезапуск на Windows (мгновенная подмена без блокировки PowerShell)\n• Устранена ошибка write EOF при выходе и обновлении\n• Групповые голосовые/видеозвонки, умные контекстные окна и мини-редактор текста со спойлерами",
-  "publishedAt": "2026-11-28T17:33:29.961Z"
+  "setupSha256": "29e03fe90543e2cd49ef82bd92c49b57e0cfd666cb9df491c1e750bb35c97dcd",
+  "setupSize": 82796817,
+  "fileSize": 3621982,
+  "notes": "• Полное аппаратное GPU-ускорение (Direct3D 11 ANGLE + OOP-растеризация + Zero-Copy)\n• Устранены фризы при печати текста: лента сообщений изолирована через React.memo, черновики/localStorage/typing вынесены в debounce, включён content-visibility: auto\n• Надёжное автообновление и быстрый перезапуск через VK Cloud S3",
+  "releaseNotes": "• Полное аппаратное GPU-ускорение (Direct3D 11 ANGLE + OOP-растеризация + Zero-Copy)\n• Устранены фризы при печати текста: лента сообщений изолирована через React.memo, черновики/localStorage/typing вынесены в debounce, включён content-visibility: auto\n• Надёжное автообновление и быстрый перезапуск через VK Cloud S3",
+  "publishedAt": "2026-11-28T17:44:56.935Z"
 }

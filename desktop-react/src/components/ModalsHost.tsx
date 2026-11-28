@@ -664,6 +664,9 @@ export const SettingsAndEngineModal: React.FC<{ visible: boolean; initialTab?: '
                 <div style={{ fontSize: 12, color: appTheme.text }}>
                   • <strong>Node.js {nativeStatus?.nodeVersion || 'v26'} / Electron {nativeStatus?.electronVersion || '33'}</strong> — Трей, Action Center, Выбор экрана, Файлы
                 </div>
+                <div style={{ fontSize: 12, color: nativeStatus?.gpu?.gpu_compositing === 'enabled' ? '#34d399' : '#fbbf24' }}>
+                  • <strong>GPU-ускорение (Direct3D 11 ANGLE)</strong>: Compositing={nativeStatus?.gpu?.gpu_compositing || 'unknown'}, Raster={nativeStatus?.gpu?.rasterization || 'unknown'}, 2D Canvas={nativeStatus?.gpu?.canvas_oop_rasterization || nativeStatus?.gpu?.['2d_canvas'] || 'unknown'}
+                </div>
                 <div style={{ fontSize: 12, color: nativeStatus?.cpp?.engine ? '#34d399' : '#f87171' }}>
                   • <strong>C++17 Win32 (nc_win32.exe)</strong>: {nativeStatus?.cpp?.engine ? `Активен (PID ${nativeStatus.cpp.pid}, WinBuild ${nativeStatus.cpp.winBuild || '-'}, FocusAssist=${nativeStatus.cpp.focusAssist ?? 0}, DWM=${String(nativeStatus.cpp.dwmApi)}, ScreenGuard=${String(nativeStatus.cpp.captureProtectionApi)}, ${nativeStatus.cpp.hotkey || 'Ctrl+Alt+N'})` : nativeStatus?.cpp?.error || 'Не запущен'}
                 </div>

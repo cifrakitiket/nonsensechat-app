@@ -61,6 +61,7 @@ button, input, textarea, select {
   flex-direction: column;
   position: relative;
   overflow: hidden;
+  transform: translateZ(0);
 }
 .nc-workspace-row {
   flex: 1;
@@ -70,9 +71,22 @@ button, input, textarea, select {
   position: relative;
 }
 
+/* GPU-composited offscreen skipping for ultra-fast typing & 120fps scroll */
+.tg-gpu-scroll {
+  overflow-y: auto;
+  will-change: scroll-position;
+  transform: translateZ(0);
+}
+.tg-msg-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 62px;
+  contain: layout style;
+}
+
 /* Hover transitions in TDesktop style */
 .tg-list-row {
   transition: background-color 0.1s ease;
+  contain: layout style;
 }
 .tg-list-row:hover {
   background-color: var(--tg-hover, #202b36);
@@ -128,18 +142,20 @@ button, input, textarea, select {
   width: 224px;
   border-radius: 12px;
   padding: 5px;
-  backdrop-filter: blur(20px);
+  backdrop-filter: blur(14px);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.08);
   animation: popScale 0.1s ease-out;
+  will-change: transform, opacity;
   z-index: 1201;
 }
 .tg-react-pill {
   position: fixed;
   border-radius: 999px;
   padding: 4px 9px;
-  backdrop-filter: blur(20px);
+  backdrop-filter: blur(14px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.09);
   animation: popScale 0.1s ease-out;
+  will-change: transform, opacity;
   z-index: 1202;
 }
 .tg-ctx-row {

@@ -52,12 +52,21 @@ if (!gotTheLock) {
   process.exit(0);
 }
 
-// Chromium Media, WebRTC & Hardware Acceleration Flags
-app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// Chromium Full Hardware GPU Acceleration (Windows Direct3D 11 ANGLE + OOP-R + Zero-Copy)
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('use-gl', 'angle');
+app.commandLine.appendSwitch('use-angle', 'd3d11');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
-app.commandLine.appendSwitch('enable-features', 'AudioServiceOutOfProcess');
+app.commandLine.appendSwitch('enable-oop-rasterization');
+app.commandLine.appendSwitch('enable-accelerated-2d-canvas');
+app.commandLine.appendSwitch('enable-accelerated-video-decode');
+app.commandLine.appendSwitch('enable-accelerated-mjpeg-decode');
+app.commandLine.appendSwitch('enable-native-gpu-memory-buffers');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('enable-features', 'CanvasOopRasterization,PlatformHEVCDecoderSupport,AudioServiceOutOfProcess');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
 
 // Register custom URL schemes (nonsense:// & nonsensechat://)
 for (const scheme of ['nonsense', 'nonsensechat']) {
@@ -1295,10 +1304,13 @@ ipcMain.handle('updater-set-auto', (_e, enabled) => {
 ipcMain.handle('native-status', async () => {
   const cpp = cppNative ? await cppNative.call('status').catch((e) => ({ error: e.message })) : { error: 'not running' };
   const py = pyEngine ? await pyEngine.call('status').catch((e) => ({ error: e.message })) : { error: 'not running' };
+  let gpu = null;
+  try { gpu = app.getGPUFeatureStatus(); } catch (_) {}
   return {
     nodeVersion: process.version,
     electronVersion: process.versions.electron,
     chromiumVersion: process.versions.chrome,
+    gpu,
     cpp,
     python: py,
     screenProtectionEnabled,

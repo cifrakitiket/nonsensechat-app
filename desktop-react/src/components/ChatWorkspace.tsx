@@ -1,16 +1,13 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { onValue, push, ref, remove, set, update } from 'firebase/database';
 import {
   ArrowDown,
   ArrowLeft,
   Camera,
-  Check,
-  CheckCheck,
   CheckSquare,
   ChevronRight,
   Copy,
   CornerUpRight,
-  Download,
   Edit3,
   Eye,
   EyeOff,
@@ -21,10 +18,8 @@ import {
   MoreVertical,
   PanelRight,
   Paperclip,
-  Pause,
   Phone,
   Pin,
-  Play,
   Scissors,
   Search,
   Send,
@@ -42,8 +37,6 @@ import {
   compressImageFile,
   decodeMsgText,
   fileToDataUrl,
-  formatBytes,
-  formatDateBadge,
   formatDuration,
   formatLastSeen,
   formatTime,
@@ -52,8 +45,8 @@ import {
 } from '@/utils/formatters';
 import { applyMarkdownFormat, FormatAction } from '@/utils/markdownFormat';
 import { evalInlineMath } from '@/utils/inlineCalc';
-import { FramedAvatar, PrefixBadge, SpecialBadges } from './AvatarView';
-import { FormattedMessageText } from './FormattedMessageText';
+import { SpecialBadges } from './AvatarView';
+import { ChatFeedActions, ChatMessagesFeed } from './ChatMessagesFeed';
 import { EmojiStickerDrawer } from './EmojiStickerDrawer';
 import { StickerPackPreviewModal } from './StickerPackPreviewModal';
 import { PhotoEditorModal, PhotoSendMeta } from './PhotoEditorModal';
@@ -61,7 +54,7 @@ import { AttachSheetModal } from './AttachSheetModal';
 import { LiveGroupCallBanner } from './GroupCallOverlay';
 import { RightDrawerMode } from './RightInfoDrawer';
 import { DockedFormatBar, FloatingSelectionFormatPopup } from './MessageFormatEditor';
-import { createLongPressHandlers, SmartAnchorRect, SmartContextMenu, toAnchorRect } from './SmartContextMenu';
+import { SmartAnchorRect, SmartContextMenu, toAnchorRect } from './SmartContextMenu';
 import { desktopBridge } from '@/services/desktopBridge';
 
 interface ChatWorkspaceProps {
@@ -196,9 +189,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [unreadBelowCount, setUnreadBelowCount] = useState(0);
   const [highlightMsgId, setHighlightMsgId] = useState<string>('');
   const [loadedPhotoIds, setLoadedPhotoIds] = useState<Record<string, boolean>>({});
+  const scrollRafRef = useRef<number>(0);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastDraftSavedRef = useRef<{ chatId: string; text: string }>({ chatId: '', text: '' });
+  const latestComposerRef = useRef<string>('');
+  const lastTypingEmitRef = useRef<number>(0);
+  const prevTextareaMetaRef = useRef<{ chatId: string; len: number; lines: number }>({ chatId: '', len: 0, lines: 1 });
+  latestComposerRef.current = text;
 
   useEffect(() => {
     if (!chatId) return;
+    const prevSavedChatId = chatId;
     setReplyTo(null);
     setEditingMsg(null);
     setSelectionMode(false);
@@ -208,7 +209,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setActiveTopicId('all');
     setAttachMenu(null);
     setSelectionPopup({ open: false, anchorX: 160, linkMode: false });
-    setText(drafts[chatId] || '');
+    const initialDraft = drafts[chatId] || '';
+    lastDraftSavedRef.current = { chatId, text: initialDraft };
+    latestComposerRef.current = initialDraft;
+    setText(initialDraft);
     inputRef.current?.focus();
 
     const unsubMsgs = onValue(ref(rtdb, `messages/${chatId}`), (snap) => {
@@ -242,6 +246,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     });
 
     return () => {
+      if (draftTimerRef.current) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      if (prevSavedChatId && lastDraftSavedRef.current.text !== latestComposerRef.current) {
+        setDraft(prevSavedChatId, latestComposerRef.current);
+      }
+      if (scrollRafRef.current) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = 0;
+      }
       unsubMsgs();
       unsubTyping();
       unsubSched();
@@ -262,35 +277,39 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     return () => clearInterval(iv);
   }, [chatId, scheduledMsgs]);
 
-  // Capture ScrollTopState right before DOM updates (tdesktop list_widget rememberScrollAnchor pattern)
-  const captureFeedAnchor = () => {
-    const el = feedRef.current;
-    if (!el || !chatId) return;
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const wasAtBottom = distFromBottom < 85;
-    saveChatScroll(chatId, el.scrollTop);
-    setShowScrollDownBtn(!wasAtBottom);
-    if (wasAtBottom) setUnreadBelowCount(0);
+  // Capture ScrollTopState coalesced per frame so scrolling stays 120fps without redundant state writes
+  const captureFeedAnchor = useCallback(() => {
+    if (scrollRafRef.current) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = 0;
+      const el = feedRef.current;
+      if (!el || !chatId) return;
+      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const wasAtBottom = distFromBottom < 85;
+      saveChatScroll(chatId, el.scrollTop);
+      setShowScrollDownBtn((prev) => (prev === !wasAtBottom ? prev : !wasAtBottom));
+      if (wasAtBottom) setUnreadBelowCount((c) => (c === 0 ? c : 0));
 
-    let anchorId = '';
-    let anchorShift = 0;
-    const children = el.querySelectorAll<HTMLElement>('[data-msg-id]');
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
-      if (child.offsetTop + child.offsetHeight > el.scrollTop + 4) {
-        anchorId = child.dataset.msgId || '';
-        anchorShift = el.scrollTop - child.offsetTop;
-        break;
+      let anchorId = '';
+      let anchorShift = 0;
+      const children = el.querySelectorAll<HTMLElement>('[data-msg-id]');
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (child.offsetTop + child.offsetHeight > el.scrollTop + 4) {
+          anchorId = child.dataset.msgId || '';
+          anchorShift = el.scrollTop - child.offsetTop;
+          break;
+        }
       }
-    }
-    scrollAnchorRef.current = {
-      ...scrollAnchorRef.current,
-      chatId,
-      id: anchorId,
-      shift: anchorShift,
-      wasAtBottom,
-    };
-  };
+      scrollAnchorRef.current = {
+        ...scrollAnchorRef.current,
+        chatId,
+        id: anchorId,
+        shift: anchorShift,
+        wasAtBottom,
+      };
+    });
+  }, [chatId]);
 
   useLayoutEffect(() => {
     const el = feedRef.current;
@@ -364,15 +383,40 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const emitTyping = (mode: 'typing' | 'recording' | null) => {
     if (!chatId || !me?.uid) return;
-    if (mode) set(ref(rtdb, `typing/${chatId}/${me.uid}`), { mode, at: Date.now() }).catch(() => {});
-    else remove(ref(rtdb, `typing/${chatId}/${me.uid}`)).catch(() => {});
+    if (mode === 'typing') {
+      const now = Date.now();
+      if (now - lastTypingEmitRef.current < 2200) return;
+      lastTypingEmitRef.current = now;
+      set(ref(rtdb, `typing/${chatId}/${me.uid}`), { mode, at: now }).catch(() => {});
+    } else if (mode === 'recording') {
+      lastTypingEmitRef.current = Date.now();
+      set(ref(rtdb, `typing/${chatId}/${me.uid}`), { mode, at: Date.now() }).catch(() => {});
+    } else {
+      lastTypingEmitRef.current = 0;
+      remove(ref(rtdb, `typing/${chatId}/${me.uid}`)).catch(() => {});
+    }
   };
 
   useLayoutEffect(() => {
     const ta = inputRef.current;
     if (!ta) return;
-    ta.style.height = 'auto';
-    ta.style.height = `${Math.min(140, Math.max(34, ta.scrollHeight))}px`;
+    const prev = prevTextareaMetaRef.current;
+    const lineCount = text.split('\n').length;
+    const shrunk = prev.chatId !== chatId || text.length < prev.len || lineCount < prev.lines;
+    prevTextareaMetaRef.current = { chatId, len: text.length, lines: lineCount };
+
+    if (!text) {
+      if (ta.style.height !== '34px') ta.style.height = '34px';
+      return;
+    }
+    if (shrunk) {
+      ta.style.height = 'auto';
+      const targetH = Math.min(140, Math.max(34, ta.scrollHeight));
+      ta.style.height = `${targetH}px`;
+    } else if (ta.scrollHeight > ta.clientHeight + 2) {
+      const targetH = Math.min(140, Math.max(34, ta.scrollHeight));
+      ta.style.height = `${targetH}px`;
+    }
   }, [text, chatId]);
 
   const measureCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -424,8 +468,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   };
 
   const handleTextChange = (val: string) => {
+    latestComposerRef.current = val;
     setText(val);
-    if (chatId) setDraft(chatId, val);
+    if (chatId) {
+      if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = setTimeout(() => {
+        draftTimerRef.current = null;
+        lastDraftSavedRef.current = { chatId, text: val };
+        setDraft(chatId, val);
+      }, 350);
+    }
     if (val.trim()) {
       emitTyping('typing');
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
@@ -467,6 +519,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const clean = text.trim();
     if (!clean || !me || !chatId) return;
     emitTyping(null);
+    if (draftTimerRef.current) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    lastDraftSavedRef.current = { chatId, text: '' };
+    latestComposerRef.current = '';
     setDraft(chatId, '');
 
     if (editingMsg) {
@@ -682,6 +740,45 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const topicsList = chat.topics ? Object.keys(chat.topics).map((k) => ({ id: k, ...chat.topics![k] })) : [];
 
+  const feedActionsRef = useRef<ChatFeedActions>(null as any);
+  feedActionsRef.current = {
+    onToggleSelect: (msgId) =>
+      setSelectedIds((prevIds) => (prevIds.includes(msgId) ? prevIds.filter((x) => x !== msgId) : [...prevIds, msgId])),
+    onOpenMsgMenu: (m, x, y, anchorRect, isMe) => setMsgCtxMenu({ msg: m, x, y, anchorRect, isMe }),
+    onOpenUserProfile,
+    onOpenStickerPreview: (url) => setPreviewStickerUrl(url),
+    onJumpToMessage: jumpToMessage,
+    onUnlockPaid: async (m) => {
+      try { await unlockPaidPostWithPirozhki(chatId, m.id, m.uid, m.paidCost!); showToast('Пост открыт', undefined, 'success'); }
+      catch (e: any) { showToast('Ошибка', e?.message || '', 'error'); }
+    },
+    onOpenEmojiPack: (pid) => setPreviewEmojiPackId(pid),
+    onCopyCode: (c) => { desktopBridge.copyText(c); showToast('Скопировано', undefined, 'info'); },
+    onMarkPhotoLoaded: (msgId) => setLoadedPhotoIds((p) => (p[msgId] ? p : { ...p, [msgId]: true })),
+    onRevealPhotoSpoiler: (msgId) => setRevealedSpoilers((p) => ({ ...p, [msgId]: true })),
+    onOpenLightbox,
+    onSaveFile: (m) => desktopBridge.saveFile({ dataUrl: m.fileUrl, fileName: m.fileName || 'file' }),
+    onPlayAudio: (m) => {
+      if (globalAudioTrack?.id === m.id) toggleGlobalAudioPause();
+      else {
+        const title =
+          m.type === 'video_note'
+            ? `Кружок · ${m.author}`
+            : m.type === 'music'
+            ? `${m.musicArtist || ''} — ${m.musicTitle}`
+            : `ГС · ${m.author || ''}`;
+        playGlobalAudio({ id: m.id, chatId, chatName: displayName, title, audioUrl: (m.audioUrl || m.voiceUrl)! }, audioQueue);
+      }
+    },
+    onToggleTranscript: (m) =>
+      setTranscriptsMap((p) => ({ ...p, [m.id]: p[m.id] ? '' : (m.transcript || `ГС (${formatDuration(m.duration || 3)})`) })),
+    onTogglePollVote: togglePollVote,
+    onToggleChecklistItem: toggleChecklistItem,
+    onOpenExternal: (u) => desktopBridge.openExternal(u),
+    onToggleReaction: toggleReaction,
+    onOpenComments: (m) => onChangeRightDrawer('comments', m),
+  };
+
   return (
     <div
       className={chatWallpaper !== 'none' ? `wp-${chatWallpaper}` : ''}
@@ -886,402 +983,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Messages Feed */}
-      <div
-        ref={feedRef}
+      {/* Memoized GPU-Accelerated Messages Feed (completely isolated from typing keystrokes) */}
+      <ChatMessagesFeed
+        visibleMessages={visibleMessages}
+        chatType={chat.type}
+        meUid={me?.uid}
+        meAvatar={me?.avatar}
+        usersMap={usersMap}
+        customEmojiMap={customEmojiMap}
+        appTheme={appTheme}
+        chatFontSize={chatFontSize}
+        searchQuery={searchQuery}
+        selectionMode={selectionMode}
+        selectedIds={selectedIds}
+        highlightMsgId={highlightMsgId}
+        activeCtxMsgId={msgCtxMenu?.msg.id || ''}
+        loadedPhotoIds={loadedPhotoIds}
+        revealedSpoilers={revealedSpoilers}
+        translationsMap={translationsMap}
+        transcriptsMap={transcriptsMap}
+        globalAudioTrackId={globalAudioTrack?.id}
+        globalAudioPlaying={globalAudioPlaying}
+        feedRef={feedRef}
+        feedBottomRef={feedBottomRef}
         onScroll={captureFeedAnchor}
-        style={{ flex: 1, overflowY: 'auto', padding: '10px 18px', display: 'flex', flexDirection: 'column', gap: 4, position: 'relative' }}
-      >
-        {visibleMessages.map((msg, idx) => {
-          const isMe = msg.uid === me?.uid && !msg.isAi;
-          const prev = visibleMessages[idx - 1];
-          const curDay = formatDateBadge(msg._atMs || 0);
-          const prevDay = prev ? formatDateBadge(prev._atMs || 0) : '';
-          const showDate = curDay && curDay !== prevDay;
-          const authorProfile = usersMap[msg.uid];
-          const selected = selectedIds.includes(msg.id);
-          const isAudioPlaying = globalAudioTrack?.id === msg.id && globalAudioPlaying;
-          const isLockedPaid = (msg.paidCost || 0) > 0 && !isMe && !msg.unlockedBy?.[me?.uid || ''];
-          const reactions = msg.reactions || {};
-
-          return (
-            <React.Fragment key={msg.id}>
-              {showDate && (
-                <div style={{ textAlign: 'center', margin: '10px 0' }}>
-                  <span style={{ padding: '3px 12px', borderRadius: 999, background: 'rgba(23,33,43,0.75)', color: appTheme.text, fontSize: 12, fontWeight: 500 }}>
-                    {curDay}
-                  </span>
-                </div>
-              )}
-
-              <div
-                id={`msg_${msg.id}`}
-                data-msg-id={msg.id}
-                onClick={() => {
-                  if (selectionMode) {
-                    setSelectedIds((prevIds) => (prevIds.includes(msg.id) ? prevIds.filter((x) => x !== msg.id) : [...prevIds, msg.id]));
-                  }
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  const bubbleEl = e.currentTarget.querySelector<HTMLElement>('[data-msg-bubble]') || e.currentTarget;
-                  setMsgCtxMenu({ msg, x: e.clientX, y: e.clientY, anchorRect: toAnchorRect(bubbleEl), isMe });
-                }}
-                {...createLongPressHandlers((cx, cy, host) => {
-                  const bubbleEl = host.querySelector<HTMLElement>('[data-msg-bubble]') || host;
-                  setMsgCtxMenu({ msg, x: cx, y: cy, anchorRect: toAnchorRect(bubbleEl), isMe });
-                })}
-                className={highlightMsgId === msg.id ? 'tg-msg-highlight' : undefined}
-                style={{
-                  display: 'flex',
-                  justifyContent: isMe ? 'flex-end' : 'flex-start',
-                  alignItems: 'flex-end',
-                  gap: 8,
-                  padding: '2px 4px',
-                  background: selected ? 'rgba(106,179,243,0.14)' : 'transparent',
-                  borderRadius: 8,
-                }}
-              >
-                {selectionMode && <input type="checkbox" checked={selected} readOnly style={{ alignSelf: 'center' }} />}
-
-                {!isMe && chat.type !== 'dm' && (
-                  <FramedAvatar
-                    uri={authorProfile?.avatar}
-                    name={msg.author || '?'}
-                    size={32}
-                    frameId={authorProfile?.steamFrame}
-                    onClick={() => authorProfile && onOpenUserProfile(authorProfile)}
-                  />
-                )}
-
-                {msg.type === 'sticker' && msg.stickerUrl ? (
-                  <div
-                    data-msg-bubble={msg.id}
-                    style={{
-                      maxWidth: 180,
-                      borderRadius: 12,
-                      boxShadow:
-                        msgCtxMenu?.msg.id === msg.id
-                          ? `0 0 0 1.5px ${appTheme.accent}, 0 8px 24px rgba(0,0,0,0.34)`
-                          : 'none',
-                      transition: 'box-shadow 0.14s ease',
-                    }}
-                  >
-                    <img
-                      src={msg.stickerUrl}
-                      alt=""
-                      onClick={() => setPreviewStickerUrl(msg.stickerUrl!)}
-                      style={{ width: 152, height: 152, objectFit: 'contain', cursor: 'pointer', display: 'block' }}
-                    />
-                    <div style={{ textAlign: 'right', fontSize: 11, color: appTheme.textSub, marginTop: 2 }}>{formatTime(msg._atMs)}</div>
-                  </div>
-                ) : (
-                  <div
-                    data-msg-bubble={msg.id}
-                    style={{
-                      maxWidth: 520,
-                      minWidth: 90,
-                      padding: '7px 11px 6px',
-                      borderRadius: isMe ? '12px 12px 4px 12px' : '12px 12px 12px 4px',
-                      background: isMe ? appTheme.bubbleOut : appTheme.bubbleIn,
-                      boxShadow:
-                        msgCtxMenu?.msg.id === msg.id
-                          ? `0 0 0 1.5px ${appTheme.accent}, 0 8px 26px rgba(0,0,0,0.38)`
-                          : '0 1px 2px rgba(0,0,0,0.22)',
-                      transition: 'box-shadow 0.14s ease',
-                    }}
-                  >
-                    {/* Author name ONLY inside groups or AI Hub (like Telegram Desktop) */}
-                    {(!isMe || msg.isAi) && (chat.type === 'group' || msg.isAi) && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 3 }}>
-                        <span
-                          onClick={() => authorProfile && onOpenUserProfile(authorProfile)}
-                          style={{ color: appTheme.accent, fontSize: 12.5, fontWeight: 600, cursor: authorProfile ? 'pointer' : 'default' }}
-                        >
-                          {msg.author || 'Пользователь'}
-                        </span>
-                        {authorProfile && <SpecialBadges user={authorProfile} />}
-                        {msg.prefix && <PrefixBadge text={msg.prefix} styleKey={msg.prefixStyle} soundUrl={msg.prefixSound} />}
-                      </div>
-                    )}
-
-                    {msg.forwardedFrom && (
-                      <div style={{ fontSize: 11.5, color: appTheme.accent, fontWeight: 500, marginBottom: 3 }}>
-                        Переслано{msg.forwardedFrom.hideAuthor ? '' : ` от ${msg.forwardedFrom.author}`}
-                      </div>
-                    )}
-
-                    {msg.replyTo && (
-                      <div
-                        onClick={() => jumpToMessage(msg.replyTo!.id)}
-                        style={{
-                          borderLeft: `2px solid ${appTheme.accent}`,
-                          paddingLeft: 8,
-                          marginBottom: 5,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <div style={{ color: appTheme.accent, fontSize: 12, fontWeight: 600 }}>{msg.replyTo.author}</div>
-                        <div style={{ color: appTheme.textSub, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {msg.replyTo.quote || msg.replyTo.text}
-                        </div>
-                      </div>
-                    )}
-
-                    {isLockedPaid ? (
-                      <div style={{ padding: 10, textAlign: 'center' }}>
-                        <div style={{ color: '#fbbf24', fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Платный пост · {msg.paidCost} 🥟</div>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try { await unlockPaidPostWithPirozhki(chatId, msg.id, msg.uid, msg.paidCost!); showToast('Пост открыт', undefined, 'success'); }
-                            catch (e: any) { showToast('Ошибка', e?.message || '', 'error'); }
-                          }}
-                          style={{ padding: '6px 14px', borderRadius: 8, border: 'none', background: '#fbbf24', color: '#000', fontWeight: 700, cursor: 'pointer' }}
-                        >
-                          Открыть
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        {msg.captionAbove && msg.text && (
-                          <FormattedMessageText
-                            text={decodeMsgText(msg.text)} color={appTheme.text} accent={appTheme.accent}
-                            fontSize={chatFontSize} highlightQuery={searchQuery} usersMap={usersMap} customEmojiMap={customEmojiMap}
-                            onCustomEmojiPress={(pid) => setPreviewEmojiPackId(pid)} onMentionPress={(u) => usersMap[u] && onOpenUserProfile(usersMap[u])}
-                            onCopyCode={(c) => { desktopBridge.copyText(c); showToast('Скопировано', undefined, 'info'); }}
-                          />
-                        )}
-
-                        {(msg.type === 'photo' || msg.type === 'image' || msg.type === 'gif') && msg.photoUrl && (
-                          <div
-                            style={{
-                              position: 'relative',
-                              marginBottom: 4,
-                              borderRadius: 8,
-                              overflow: 'hidden',
-                              aspectRatio: msg.photoWidth && msg.photoHeight ? `${msg.photoWidth} / ${msg.photoHeight}` : undefined,
-                              backgroundImage: msg.photoThumb && !loadedPhotoIds[msg.id] ? `url("${msg.photoThumb}")` : undefined,
-                              backgroundSize: 'cover',
-                              backgroundPosition: 'center',
-                            }}
-                          >
-                            <img
-                              src={msg.photoUrl}
-                              alt=""
-                              onLoad={() => setLoadedPhotoIds((p) => (p[msg.id] ? p : { ...p, [msg.id]: true }))}
-                              onClick={() => {
-                                if (msg.photoSpoiler && !revealedSpoilers[msg.id]) setRevealedSpoilers((p) => ({ ...p, [msg.id]: true }));
-                                else onOpenLightbox(msg.photoUrl!);
-                              }}
-                              style={{
-                                maxWidth: '100%', maxHeight: 330, borderRadius: 8, cursor: 'pointer', display: 'block',
-                                filter: msg.photoSpoiler && !revealedSpoilers[msg.id] ? 'blur(24px)' : 'none',
-                                opacity: msg.photoThumb && !loadedPhotoIds[msg.id] ? 0.08 : 1,
-                                transition: 'opacity 0.22s ease',
-                              }}
-                            />
-                            {msg.selfDestructSec && <span style={{ position: 'absolute', top: 6, right: 6, background: 'rgba(0,0,0,0.6)', color: '#fb923c', fontSize: 10.5, fontWeight: 700, padding: '2px 6px', borderRadius: 999 }}>🔥 {msg.selfDestructSec}с</span>}
-                          </div>
-                        )}
-
-                        {msg.type === 'file' && msg.fileUrl && (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 2px' }}>
-                            <button
-                              type="button"
-                              onClick={() => desktopBridge.saveFile({ dataUrl: msg.fileUrl, fileName: msg.fileName || 'file' })}
-                              style={{ width: 38, height: 38, borderRadius: '50%', border: 'none', background: appTheme.accent, color: '#0e1621', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
-                            >
-                              <Download size={17} />
-                            </button>
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                              <div style={{ color: appTheme.text, fontSize: 13.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{msg.fileName || 'Файл'}</div>
-                              <div style={{ color: appTheme.textSub, fontSize: 11.5 }}>{formatBytes(msg.fileSize)}</div>
-                            </div>
-                          </div>
-                        )}
-
-                        {(msg.type === 'voice' || msg.type === 'music') && (msg.audioUrl || msg.voiceUrl) && (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (globalAudioTrack?.id === msg.id) toggleGlobalAudioPause();
-                                  else playGlobalAudio({ id: msg.id, chatId, chatName: displayName, title: msg.type === 'music' ? `${msg.musicArtist || ''} — ${msg.musicTitle}` : `ГС · ${msg.author || ''}`, audioUrl: (msg.audioUrl || msg.voiceUrl)! }, audioQueue);
-                                }}
-                                style={{ width: 36, height: 36, borderRadius: '50%', border: 'none', background: appTheme.accent, color: '#0e1621', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                              >
-                                {isAudioPlaying ? <Pause size={15} /> : <Play size={15} />}
-                              </button>
-                              <div>
-                                <div style={{ color: appTheme.text, fontSize: 13, fontWeight: 600 }}>
-                                  {msg.type === 'music' ? msg.musicTitle : 'Голосовое сообщение'}
-                                </div>
-                                <div style={{ color: appTheme.textSub, fontSize: 11.5 }}>{formatDuration(msg.duration || 3)}</div>
-                              </div>
-                              {msg.type === 'voice' && (
-                                <button
-                                  type="button"
-                                  onClick={() => setTranscriptsMap((p) => ({ ...p, [msg.id]: p[msg.id] ? '' : (msg.transcript || `ГС (${formatDuration(msg.duration || 3)})`) }))}
-                                  style={{ background: 'rgba(255,255,255,0.08)', border: 'none', color: appTheme.accent, borderRadius: 6, padding: '2px 6px', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}
-                                >
-                                  Aa
-                                </button>
-                              )}
-                            </div>
-                            {transcriptsMap[msg.id] && <div style={{ fontSize: 12, color: appTheme.textSub, fontStyle: 'italic' }}>{transcriptsMap[msg.id]}</div>}
-                          </div>
-                        )}
-
-                        {msg.type === 'video_note' && (msg.audioUrl || msg.voiceUrl) && (
-                          <div
-                            onClick={() => {
-                              if (globalAudioTrack?.id === msg.id) toggleGlobalAudioPause();
-                              else playGlobalAudio({ id: msg.id, chatId, chatName: displayName, title: `Кружок · ${msg.author}`, audioUrl: (msg.audioUrl || msg.voiceUrl)! });
-                            }}
-                            style={{ position: 'relative', width: 150, height: 150, borderRadius: '50%', overflow: 'hidden', cursor: 'pointer' }}
-                          >
-                            <img src={msg.coverUrl || me?.avatar} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.22)', color: '#fff' }}>
-                              {isAudioPlaying ? <Pause size={24} /> : <Play size={24} />}
-                            </div>
-                          </div>
-                        )}
-
-                        {msg.type === 'poll' && (
-                          <div style={{ minWidth: 230 }}>
-                            <div style={{ color: appTheme.text, fontWeight: 700, fontSize: 13.5, marginBottom: 6 }}>{msg.pollQuestion}</div>
-                            {(msg.pollOptions || []).map((opt, oIdx) => {
-                              const votesCount = Object.keys(opt.votes || {}).length;
-                              const total = (msg.pollOptions || []).reduce((s, o) => s + Object.keys(o.votes || {}).length, 0);
-                              const pct = total > 0 ? Math.round((votesCount / total) * 100) : 0;
-                              const voted = !!opt.votes?.[me?.uid || ''];
-                              return (
-                                <button
-                                  type="button"
-                                  key={oIdx}
-                                  onClick={() => togglePollVote(msg, oIdx)}
-                                  style={{
-                                    width: '100%', textAlign: 'left', marginBottom: 4, padding: '6px 9px', borderRadius: 8, border: 'none',
-                                    background: voted ? 'rgba(106,179,243,0.25)' : 'rgba(255,255,255,0.06)', color: appTheme.text,
-                                    fontSize: 12.5, cursor: 'pointer', display: 'flex', justifyContent: 'space-between',
-                                  }}
-                                >
-                                  <span>{voted ? '✓ ' : ''}{opt.text}</span>
-                                  <span style={{ color: appTheme.textSub }}>{pct}%</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {msg.type === 'checklist' && (
-                          <div style={{ minWidth: 220 }}>
-                            <div style={{ color: appTheme.text, fontWeight: 700, fontSize: 13.5, marginBottom: 5 }}>{msg.checklistTitle}</div>
-                            {(msg.checklistItems || []).map((it, cIdx) => {
-                              const doneUsers = Object.values(it.doneBy || {});
-                              return (
-                                <label key={cIdx} onClick={() => toggleChecklistItem(msg, cIdx)} style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 4, cursor: 'pointer', color: appTheme.text, fontSize: 12.5 }}>
-                                  <input type="checkbox" checked={doneUsers.length > 0} readOnly />
-                                  <span style={{ textDecoration: doneUsers.length > 0 ? 'line-through' : 'none', opacity: doneUsers.length > 0 ? 0.65 : 1 }}>{it.text}</span>
-                                </label>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {msg.type === 'location' && (
-                          <button
-                            type="button"
-                            onClick={() => desktopBridge.openExternal(`https://www.openstreetmap.org/?mlat=${msg.lat}&mlon=${msg.lng}#map=15/${msg.lat}/${msg.lng}`)}
-                            style={{ background: 'rgba(255,255,255,0.06)', border: 'none', borderRadius: 8, padding: '7px 10px', color: appTheme.text, cursor: 'pointer', textAlign: 'left' }}
-                          >
-                            📍 {msg.locTitle || 'Геопозиция'}
-                          </button>
-                        )}
-
-                        {msg.type === 'game' && (
-                          <div style={{ textAlign: 'center', padding: '2px 10px' }}>
-                            <div style={{ fontSize: 36 }}>{msg.gameEmoji || msg.text}</div>
-                            <div style={{ color: appTheme.accent, fontSize: 12, fontWeight: 700 }}>{msg.gameValue}</div>
-                          </div>
-                        )}
-
-                        {!msg.captionAbove && msg.text && msg.type !== 'poll' && msg.type !== 'checklist' && msg.type !== 'location' && msg.type !== 'game' && (
-                          <FormattedMessageText
-                            text={decodeMsgText(msg.text)} color={appTheme.text} accent={appTheme.accent}
-                            fontSize={chatFontSize} highlightQuery={searchQuery} usersMap={usersMap} customEmojiMap={customEmojiMap}
-                            onCustomEmojiPress={(pid) => setPreviewEmojiPackId(pid)} onMentionPress={(u) => usersMap[u] && onOpenUserProfile(usersMap[u])}
-                            onCopyCode={(c) => { desktopBridge.copyText(c); showToast('Скопировано', undefined, 'info'); }}
-                          />
-                        )}
-
-                        {translationsMap[msg.id] && (
-                          <div style={{ marginTop: 5, paddingTop: 4, borderTop: '1px solid rgba(255,255,255,0.08)', fontSize: 12.5, color: appTheme.accent }}>
-                            {translationsMap[msg.id]}
-                          </div>
-                        )}
-                      </>
-                    )}
-
-                    {/* Reactions */}
-                    {Object.keys(reactions).length > 0 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
-                        {Object.keys(reactions).map((em) => {
-                          const users = reactions[em] || {};
-                          const count = Object.keys(users).length;
-                          if (count === 0) return null;
-                          const mine = !!users[me?.uid || ''];
-                          const ce = em.match(/^ce~([^~]+)~([^~]+)$/);
-                          const ceUri = ce ? customEmojiMap[`${ce[1]}:${ce[2]}`] : '';
-                          return (
-                            <button
-                              type="button"
-                              key={em}
-                              onClick={() => toggleReaction(msg, em)}
-                              style={{
-                                display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 7px', borderRadius: 999, border: 'none',
-                                background: mine ? 'rgba(106,179,243,0.28)' : 'rgba(255,255,255,0.08)',
-                                color: appTheme.text, fontSize: 11.5, cursor: 'pointer',
-                              }}
-                            >
-                              {ceUri ? <img src={ceUri} alt="" style={{ width: 15, height: 15, borderRadius: 3 }} /> : <span>{em}</span>}
-                              <span style={{ fontWeight: 600 }}>{count}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* Subtle inline meta row */}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 3 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        {chat.type === 'channel' && (
-                          <button
-                            type="button"
-                            onClick={() => onChangeRightDrawer('comments', msg)}
-                            style={{ background: 'transparent', border: 'none', color: appTheme.accent, fontSize: 11.5, fontWeight: 600, cursor: 'pointer', padding: 0 }}
-                          >
-                            Комментарии ({Object.keys(msg.comments || {}).length})
-                          </button>
-                        )}
-                        {msg.authorSignature && <span style={{ fontSize: 11, color: appTheme.textSub }}>{msg.authorSignature}</span>}
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: isMe ? 'rgba(255,255,255,0.62)' : appTheme.textSub, marginLeft: 'auto' }}>
-                        {msg.edited && <span>ред.</span>}
-                        <span>{formatTime(msg._atMs)}</span>
-                        {isMe && <CheckCheck size={13} color={appTheme.accent} />}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </React.Fragment>
-          );
-        })}
-        <div ref={feedBottomRef} />
-      </div>
+        actionsRef={feedActionsRef}
+      />
 
       {/* Floating Telegram Desktop "Jump to Bottom" Button */}
       {showScrollDownBtn && (
@@ -1475,6 +1202,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           ref={inputRef}
           rows={1}
           value={text}
+          spellCheck={false}
           onPaste={handlePaste}
           onSelect={() => syncComposerSelection(true)}
           onMouseUp={() => syncComposerSelection(true)}

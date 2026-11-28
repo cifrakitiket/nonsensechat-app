@@ -59,7 +59,7 @@ const InlineFormattedSegment: React.FC<{
   onCopyCode?: (code: string) => void;
   onTimecodePress?: (seconds: number) => void;
   depth?: number;
-}> = ({
+}> = React.memo(({
   line,
   accent,
   fontSize,
@@ -264,7 +264,7 @@ const InlineFormattedSegment: React.FC<{
       })}
     </>
   );
-};
+});
 
 const CodeFenceBlock: React.FC<{
   lang: string;
@@ -390,7 +390,7 @@ function splitMarkdownBlocks(rawText: string): TextBlock[] {
   return blocks;
 }
 
-export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
+export const FormattedMessageText: React.FC<FormattedMessageTextProps> = React.memo(({
   text,
   color,
   accent,
@@ -573,4 +573,4 @@ export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
       )}
     </div>
   );
-};
+});
