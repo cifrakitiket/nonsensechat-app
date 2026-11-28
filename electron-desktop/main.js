@@ -21,6 +21,21 @@ const readline = require('readline');
 const { spawn } = require('child_process');
 const { DesktopAutoUpdater } = require('./updater');
 
+// Prevent async broken-pipe (write EOF / EPIPE) stream errors in Windows GUI builds
+try { process.stdout?.on?.('error', () => {}); } catch (_) {}
+try { process.stderr?.on?.('error', () => {}); } catch (_) {}
+process.on('uncaughtException', (err) => {
+  const msg = String(err?.message || err || '');
+  const code = String(err?.code || '');
+  if (code === 'EPIPE' || code === 'EOF' || /write (?:EOF|EPIPE)/i.test(msg)) {
+    return;
+  }
+  try {
+    const logDir = app.isReady() ? app.getPath('userData') : require('os').tmpdir();
+    fs.appendFileSync(path.join(logDir, 'main-error.log'), `[${new Date().toISOString()}] ${err?.stack || msg}\n`);
+  } catch (_) {}
+});
+
 // Set Application User Model ID for Windows Notifications
 if (process.platform === 'win32') {
   try {
@@ -159,10 +174,12 @@ class JsonSidecarClient {
     this.pending = new Map();
     this.readyMeta = null;
     this.lastError = null;
+    this._closed = false;
     this.onEvent = options.onEvent || (() => {});
   }
 
   start() {
+    if (this._closed || isQuitting) return false;
     if (this.proc) return true;
     try {
       this.proc = spawn(this.executable, this.args, {
@@ -173,23 +190,37 @@ class JsonSidecarClient {
 
       this.proc.on('error', (err) => {
         this.lastError = err.message;
-        console.warn(`[Sidecar:${this.name}] spawn error:`, err.message);
+        try { console.warn(`[Sidecar:${this.name}] spawn error:`, err.message); } catch (_) {}
         this._rejectAll(err);
         this.proc = null;
       });
 
-      this.proc.stderr.on('data', (chunk) => {
-        const msg = chunk.toString('utf8').trim();
-        if (msg) console.warn(`[Sidecar:${this.name} stderr]`, msg);
-      });
+      if (this.proc.stdin) {
+        this.proc.stdin.on('error', (err) => {
+          this.lastError = err?.message || 'stdin write error';
+        });
+      }
+
+      if (this.proc.stdout) {
+        this.proc.stdout.on('error', () => {});
+      }
+
+      if (this.proc.stderr) {
+        this.proc.stderr.on('error', () => {});
+        this.proc.stderr.on('data', (chunk) => {
+          const msg = chunk.toString('utf8').trim();
+          if (msg) try { console.warn(`[Sidecar:${this.name} stderr]`, msg); } catch (_) {}
+        });
+      }
 
       this.proc.on('exit', (code) => {
-        console.log(`[Sidecar:${this.name}] exited with code ${code}`);
+        try { console.log(`[Sidecar:${this.name}] exited with code ${code}`); } catch (_) {}
         this._rejectAll(new Error(`${this.name} exited (${code})`));
         this.proc = null;
       });
 
       this.rl = readline.createInterface({ input: this.proc.stdout });
+      this.rl.on('error', () => {});
       this.rl.on('line', (line) => {
         const clean = line.trim();
         if (!clean) return;
@@ -227,10 +258,20 @@ class JsonSidecarClient {
 
   call(method, params = {}, timeoutMs = 10000) {
     return new Promise((resolve, reject) => {
-      if (!this.proc || !this.proc.stdin || this.proc.stdin.destroyed) {
+      if (
+        !this.proc ||
+        this.proc.killed ||
+        !this.proc.stdin ||
+        this.proc.stdin.destroyed ||
+        this.proc.stdin.writableEnded ||
+        !this.proc.stdin.writable
+      ) {
         if (!this.start()) {
           return reject(new Error(`${this.name} unavailable: ${this.lastError || 'not started'}`));
         }
+      }
+      if (!this.proc?.stdin || this.proc.stdin.destroyed || this.proc.stdin.writableEnded || !this.proc.stdin.writable) {
+        return reject(new Error(`${this.name} stdin not writable`));
       }
       const id = String(this.nextId++);
       const timer = setTimeout(() => {
@@ -243,7 +284,14 @@ class JsonSidecarClient {
       this.pending.set(id, { resolve, reject, timer });
       const payload = JSON.stringify({ id, method, ...params, params }) + '\n';
       try {
-        this.proc.stdin.write(payload, 'utf8');
+        this.proc.stdin.write(payload, 'utf8', (writeErr) => {
+          if (writeErr && this.pending.has(id)) {
+            const entry = this.pending.get(id);
+            this.pending.delete(id);
+            clearTimeout(entry.timer);
+            entry.reject(writeErr);
+          }
+        });
       } catch (err) {
         clearTimeout(timer);
         this.pending.delete(id);
@@ -253,15 +301,21 @@ class JsonSidecarClient {
   }
 
   stop() {
-    if (!this.proc) return;
-    try {
-      this.proc.stdin.write(JSON.stringify({ id: 'bye', method: 'quit', params: {} }) + '\n');
-    } catch (_) {}
+    this._closed = true;
     const p = this.proc;
     this.proc = null;
+    try { this.rl?.close(); } catch (_) {}
+    this.rl = null;
+    this._rejectAll(new Error(`${this.name} stopped`));
+    if (!p) return;
+    try {
+      if (p.stdin && p.stdin.writable && !p.stdin.destroyed && !p.stdin.writableEnded) {
+        p.stdin.end(JSON.stringify({ id: 'bye', method: 'quit', params: {} }) + '\n', 'utf8', () => {});
+      }
+    } catch (_) {}
     setTimeout(() => {
-      try { p.kill(); } catch (_) {}
-    }, 300);
+      try { if (!p.killed) p.kill(); } catch (_) {}
+    }, 250);
   }
 }
 
