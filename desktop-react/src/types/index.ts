@@ -1,113 +1,256 @@
-// Types for Nonsense Chat Desktop App
+export type AppThemeKey = 'dark' | 'midnight' | 'coffee-dark' | 'moss';
+export type ChatWallpaperKey = 'none' | 'stars' | 'bubbles' | 'mesh' | 'grid' | 'aurora';
+export type AppLangKey = 'ru' | 'en' | 'uk' | 'ru-pre';
+export type AiProviderKey = 'gemini' | 'grok' | 'claude' | 'openai' | 'deepseek' | 'openrouter' | 'custom';
+export type FolderFilterKey = 'all' | 'dm' | 'group' | 'channel' | 'saved' | 'archive' | string;
 
-export interface User {
+export interface UserProfile {
   uid: string;
   nick: string;
-  displayName?: string;
+  nickLower?: string;
+  email?: string;
   avatar?: string;
+  ava?: string;
   bio?: string;
+  bday?: string;
+  phone?: string;
   online?: boolean;
   lastSeen?: number;
-  theme?: string;
-  lang?: string;
+  createdAt?: number;
+  pirozhki?: number;
+  prefix?: string;
+  prefixStyle?: string;
+  prefixSound?: string;
+  prefixSoundName?: string;
+  steamTheme?: string;
+  steamFrame?: string;
+  unlockedThemes?: string[];
+  unlockedFrames?: string[];
+  privacyLastSeen?: 'everybody' | 'contacts' | 'nobody';
+  avatarHistory?: string[];
+  blockedUids?: string[];
+  linkedChannelId?: string;
+  gender?: 'male' | 'female' | '';
+  verified?: boolean;
 }
 
-export interface PollData {
-  question: string;
-  options: string[];
-  votes?: Record<string, number>;
-  isQuiz?: boolean;
-  anonymous?: boolean;
-}
-
-export interface Message {
+export interface FriendRequestItem {
   id: string;
-  chatId: string;
+  from: string;
+  fromNick?: string;
+  to: string;
+  toNick?: string;
+  at?: number;
+}
+
+export interface ChatItem {
+  id: string;
+  type: 'dm' | 'group' | 'channel' | 'saved' | 'ai_hub' | string;
+  name?: string;
+  desc?: string;
+  avatar?: string;
+  owner?: string;
+  admins?: string[];
+  adminTitles?: Record<string, string>;
+  bannedUids?: string[];
+  members: string[];
+  lastMsg?: string;
+  lastMsgAt?: number;
+  lastMsgUid?: string;
+  lastMsgSilent?: boolean;
+  unread?: number;
+  pinnedMsg?: any;
+  pinnedMsgs?: any[];
+  topicsEnabled?: boolean;
+  topics?: Record<string, any>;
+  slowModeSec?: number;
+  autoDeleteMs?: number;
+  boostCount?: number;
+  boosters?: Record<string, number>;
+  joinRequests?: Record<string, any>;
+  commentsCount?: number;
+  [key: string]: any;
+}
+
+export interface MessageItem {
+  id: string;
   uid: string;
-  text: string;
-  ts: number;
-  type?: 'text' | 'image' | 'file' | 'sticker' | 'voice' | 'video' | 'call' | 'poll' | 'photo' | 'audio';
-  edited?: boolean;
-  editedAt?: number;
-  replyTo?: string;
-  replyPreview?: string;
-  reactions?: Record<string, string[]>;
-  poll?: PollData;
-  audioUrl?: string;
-  audioDuration?: number;
-  audioTitle?: string;
-  audioArtist?: string;
-  audioCover?: string;
+  author?: string;
+  at?: number;
+  timestamp?: number;
+  createdAt?: number;
+  _atMs?: number;
+  type?: string;
+  text?: string;
+  caption?: string;
   photoUrl?: string;
-  stickerUrl?: string;
-  videoUrl?: string;
   fileUrl?: string;
   fileName?: string;
   fileSize?: number;
+  mimeType?: string;
+  stickerUrl?: string;
+  audioUrl?: string;
+  voiceUrl?: string;
+  coverUrl?: string;
+  musicTitle?: string;
+  musicArtist?: string;
+  duration?: number;
+  locTitle?: string;
+  lat?: number;
+  lng?: number;
+  pollQuestion?: string;
+  pollOptions?: Array<{ id: string; text: string; votes?: Record<string, boolean> }>;
+  pollAnonymous?: boolean;
+  pollMultiple?: boolean;
+  pollQuiz?: boolean;
+  pollCorrectIdx?: number;
+  checklistTitle?: string;
+  checklistItems?: Array<{ id: string; text: string; doneBy?: Record<string, string> }>;
+  replyTo?: { id: string; author: string; text: string; quote?: string };
+  forwardedFrom?: { author: string; hideAuthor?: boolean };
+  reactions?: Record<string, Record<string, boolean>>;
+  hiddenFor?: Record<string, boolean>;
+  views?: Record<string, boolean>;
+  comments?: Record<string, any>;
+  edited?: boolean;
+  editedAt?: number;
+  silent?: boolean;
+  effect?: string;
+  paidCost?: number;
+  unlockedBy?: Record<string, boolean>;
+  authorSignature?: string;
+  selfDestructSec?: number;
+  photoSpoiler?: boolean;
+  captionAbove?: boolean;
+  topicId?: string;
+  prefix?: string;
+  prefixStyle?: string;
+  prefixSound?: string;
+  prefixSoundName?: string;
+  gameEmoji?: string;
+  gameValue?: number;
+  isAi?: boolean;
+  amount?: number;
+  note?: string;
+  transcript?: string;
+  [key: string]: any;
+}
+
+export interface CustomFolder {
+  id: string;
+  name: string;
+  icon: string;
+  chatIds: string[];
+}
+
+export interface StoryItem {
+  id: string;
+  uid: string;
+  nick: string;
+  avatar?: string;
+  imageUrl: string;
   caption?: string;
-  isSpoiler?: boolean;
-  attachment?: {
-    type: 'photo' | 'file' | 'audio' | 'video';
-    url: string;
-    fileName?: string;
-    fileSize?: number;
-    caption?: string;
-    isSpoiler?: boolean;
-  };
-  file?: {
-    url: string;
-    name: string;
-    size: number;
-    mime?: string;
-  };
-  forwarded?: boolean;
-  forwardFrom?: string;
-  pinned?: boolean;
-  deleted?: boolean;
-  read?: boolean;
-  readAt?: Record<string, number>;
-  callType?: 'audio' | 'video';
-  callDuration?: number;
-  callStatus?: 'missed' | 'ended' | 'declined';
+  createdAt: number;
+  views?: Record<string, boolean>;
 }
 
-export interface PinnedItem {
-  id: string;
-  text: string;
-  author?: string;
+export interface AiHubSettings {
+  activeProvider: AiProviderKey;
+  geminiKey: string;
+  geminiModel: string;
+  grokKey: string;
+  grokModel: string;
+  claudeKey: string;
+  claudeModel: string;
+  openaiKey: string;
+  openaiModel: string;
+  deepseekKey: string;
+  deepseekModel: string;
+  openrouterKey: string;
+  openrouterModel: string;
+  customUrl: string;
+  customModel: string;
+  customKey: string;
+  systemPrompt: string;
+  temperature: number;
+  historyLimit: number;
 }
 
-export interface Chat {
-  id: string;
-  type: 'dm' | 'group' | 'channel' | 'fav';
-  name?: string;
-  avatar?: string;
-  members: string[];
-  admins?: string[];
-  lastMessage?: Message;
-  lastTs?: number;
-  unread?: number;
-  pinned?: boolean;
-  pinnedMsgs?: PinnedItem[];
-  muted?: boolean;
-  archived?: boolean;
-  description?: string;
-  createdAt?: number;
-  createdBy?: string;
-  typing?: Record<string, number>;
-  theme?: string;
-  readBy?: Record<string, number>;
+export interface ClearVoiceConfig {
+  enabled: boolean;
+  echoCancel: boolean;
+  autoGain: boolean;
+  mode: 'studio' | 'voice' | 'music';
 }
 
-export interface Notification {
+export interface GlobalAudioTrack {
   id: string;
+  chatId: string;
+  chatName: string;
   title: string;
-  body: string;
-  chatId?: string;
-  avatar?: string;
-  ts: number;
-  read: boolean;
+  subtitle?: string;
+  audioUrl: string;
+  isMusic?: boolean;
+  durationSec?: number;
 }
 
-export type Theme = 'dark' | 'amoled' | 'light' | 'coffee-dark' | 'moss';
-export type Language = 'ru' | 'en' | 'uk' | 'ru-pre' | 'bg';
+export interface QuickTemplateItem {
+  id: string;
+  cmd: string;
+  text: string;
+}
+
+export interface SavedAccountEntry {
+  uid: string;
+  email: string;
+  nick: string;
+  avatar?: string;
+  savedPass?: string;
+}
+
+export interface ToastState {
+  id: number;
+  title: string;
+  body?: string;
+  type: 'info' | 'success' | 'error';
+}
+
+export interface DialogButton {
+  text: string;
+  style?: 'default' | 'cancel' | 'destructive';
+  onPress?: () => void;
+}
+
+export interface DialogConfig {
+  title: string;
+  message?: string;
+  buttons?: DialogButton[];
+}
+
+export interface DesktopScreenSource {
+  id: string;
+  name: string;
+  thumbnail: string | null;
+}
+
+export interface CachedSearchHit {
+  id: string;
+  chatId: string;
+  chatName: string;
+  author: string;
+  uid: string;
+  type: string;
+  text: string;
+  atMs: number;
+}
+
+export interface NativeDesktopStatus {
+  nodeVersion?: string;
+  electronVersion?: string;
+  chromiumVersion?: string;
+  cpp?: Record<string, any>;
+  python?: Record<string, any>;
+  screenProtectionEnabled?: boolean;
+  systemDndBusy?: boolean;
+  autoDndOnFullscreen?: boolean;
+}

@@ -1,18 +1,18 @@
 {
   "name": "nonsense-chat",
   "productName": "Nonsense Chat",
-  "version": "1.0.0",
-  "description": "Nonsense Chat — Desktop Client (Discord Style)",
+  "version": "3.0.9",
+  "description": "NonsenseChat Desktop v3.0 — Multi-Language Telegram Desktop Port",
   "author": "Nonsense Chat Team",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "pack": "electron-packager . \"Nonsense Chat\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=public/icon.ico --ignore=\"^/(dist|\\.git|.*\\.apk|.*\\.zip)\"",
+    "pack": "electron-packager . \"Nonsense Chat\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=public/icon.ico --ignore=\"^/(dist|\\.git|.*\\.apk|.*\\.zip|native/.*\\.cpp)\"",
     "dist": "electron-builder --win nsis -c.publish=never",
     "dist:portable": "electron-builder --win portable -c.publish=never"
   },
   "build": {
-    "appId": "com.nonsense.chat",
+    "appId": "com.nonsensechat.desktop",
     "productName": "Nonsense Chat",
     "publish": null,
     "directories": {
@@ -23,8 +23,14 @@
       "preload.js",
       "public/**/*",
       "server/**/*",
+      "native/nc_win32.exe",
+      "sidecar/nc_engine.py",
       "!public/*.apk",
       "!public/*.zip"
+    ],
+    "asarUnpack": [
+      "native/**",
+      "sidecar/**"
     ],
     "win": {
       "target": [

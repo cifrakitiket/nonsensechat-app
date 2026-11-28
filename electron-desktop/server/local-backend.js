@@ -369,6 +369,88 @@ function createLocalBackend(options = {}) {
       return json(res, 200, { ok: true });
     }
 
+    // YooKassa Payment integration
+    if (url.pathname === '/api/payment/yookassa/create' && req.method === 'POST') {
+      try {
+        const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+        const { amount, pirozhki, uid, email, description, returnUrl } = body;
+        const shopId = process.env.YOOKASSA_SHOP_ID;
+        const secretKey = process.env.YOOKASSA_SECRET_KEY;
+        const orderId = 'bch_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex');
+        const fallbackConfirmationUrl = (returnUrl || 'https://nonsensechattm-e5d18.web.app') + 
+          '?paymentSuccess=true&orderId=' + encodeURIComponent(orderId) + 
+          '&pirozhki=' + encodeURIComponent(pirozhki || 100);
+
+        if (shopId && secretKey) {
+          try {
+            const ykPayload = {
+              amount: { value: parseFloat(amount || 40).toFixed(2), currency: 'RUB' },
+              confirmation: {
+                type: 'redirect',
+                return_url: fallbackConfirmationUrl
+              },
+              capture: true,
+              description: description || ('Пополнение баланса (' + (pirozhki || 100) + ' пирожков) в NonsenseChat'),
+              metadata: { orderId, uid: uid || '', pirozhki: pirozhki || 100 }
+            };
+            const ykRes = await fetch('https://api.yookassa.ru/v3/payments', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Idempotence-Key': orderId,
+                'Authorization': 'Basic ' + Buffer.from(shopId + ':' + secretKey).toString('base64')
+              },
+              body: JSON.stringify(ykPayload)
+            });
+            const ykData = await ykRes.json();
+            return json(res, 200, {
+              ok: true,
+              orderId,
+              paymentId: ykData.id,
+              confirmationUrl: ykData.confirmation ? ykData.confirmation.confirmation_url : fallbackConfirmationUrl,
+              status: ykData.status
+            });
+          } catch (ykErr) {
+            console.error('[YooKassa] API Error:', ykErr);
+          }
+        }
+
+        // Demo/Sandbox fallback mode for YooKassa moderation and local verification
+        return json(res, 200, {
+          ok: true,
+          orderId,
+          paymentId: 'demo_' + orderId,
+          confirmationUrl: fallbackConfirmationUrl,
+          isDemo: true,
+          message: 'Демо-режим: укажите YOOKASSA_SHOP_ID и YOOKASSA_SECRET_KEY в .env для боевых платежей.'
+        });
+      } catch (err) {
+        return json(res, 500, { ok: false, error: err.message });
+      }
+    }
+
+    if (url.pathname === '/api/payment/yookassa/webhook' && req.method === 'POST') {
+      try {
+        const event = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+        if (event && event.event === 'payment.succeeded' && event.object) {
+          const { metadata, amount } = event.object;
+          const uid = metadata && metadata.uid;
+          const pirozhki = parseInt(metadata && metadata.pirozhki, 10);
+          if (uid && pirozhki > 0) {
+            const usersTbl = table('users');
+            if (usersTbl[uid]) {
+              usersTbl[uid].pirozhki = (usersTbl[uid].pirozhki || 0) + pirozhki;
+              saveDb();
+              notify('users', uid);
+            }
+          }
+        }
+        return json(res, 200, { ok: true });
+      } catch (err) {
+        return json(res, 400, { ok: false, error: err.message });
+      }
+    }
+
     if (url.pathname === '/api/upload' && req.method === 'PUT') {
       const name = path.basename(url.searchParams.get('name') || 'file').replace(/[^\w.\-]+/g, '_') || 'file';
       const ext = path.extname(name);

@@ -1,50 +1,55 @@
-const { 
-  app, 
-  BrowserWindow, 
-  Tray, 
-  Menu, 
-  Notification, 
-  ipcMain, 
-  nativeImage, 
-  session, 
-  desktopCapturer, 
-  screen, 
+const {
+  app,
+  BrowserWindow,
+  Tray,
+  Menu,
+  Notification,
+  ipcMain,
+  nativeImage,
+  session,
+  desktopCapturer,
+  screen,
   shell,
-  clipboard
+  clipboard,
+  dialog
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
+const https = require('https');
+const readline = require('readline');
+const { spawn } = require('child_process');
 
-// Set Application User Model ID for Windows Notifications (Action Center)
+// Set Application User Model ID for Windows Notifications
 if (process.platform === 'win32') {
   try {
     app.setAppUserModelId(process.execPath);
   } catch (_) {
-    app.setAppUserModelId('com.nonsense.chat');
+    app.setAppUserModelId('com.nonsensechat.desktop');
   }
 }
 
-// Single Instance Lock (Discord behavior: only one app instance running)
+// Single Instance Lock
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
   process.exit(0);
 }
 
-// Discord-grade performance & media flags
+// Chromium Media, WebRTC & Hardware Acceleration Flags
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
 app.commandLine.appendSwitch('enable-features', 'AudioServiceOutOfProcess');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 
-// Register custom protocol (Discord deep linking: nonsense://chat/<chatId>)
-if (process.defaultApp) {
-  if (process.argv.length >= 2) {
-    app.setAsDefaultProtocolClient('nonsense', process.execPath, [path.resolve(process.argv[1])]);
+// Register custom URL schemes (nonsense:// & nonsensechat://)
+for (const scheme of ['nonsense', 'nonsensechat']) {
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient(scheme, process.execPath, [path.resolve(process.argv[1])]);
+  } else {
+    app.setAsDefaultProtocolClient(scheme);
   }
-} else {
-  app.setAsDefaultProtocolClient('nonsense');
 }
 
 let mainWindow = null;
@@ -52,67 +57,295 @@ let tray = null;
 let serverInstance = null;
 let isQuitting = false;
 let notificationMuted = false;
+let systemDndBusy = false;
+let autoDndOnFullscreen = true;
 let firstMinimizeShown = false;
 let currentTheme = 'dark';
+let screenProtectionEnabled = false;
 
 const PORT = 8787;
 const HOST = '127.0.0.1';
 
-// Theme configuration matching the website
+// Liquid Glass Themes synchronized with Android 3.0 & Desktop React UI
 const THEME_CONFIG = {
-  'dark': {
-    overlayColor: '#0f1923',
-    symbolColor: '#8aabb8',
-    bgColor: '#0f1923'
+  dark: {
+    overlayColor: '#090f1d',
+    symbolColor: '#94a3b8',
+    bgColor: '#050914',
+    borderColor: '#60a5fa',
+    isDark: true
+  },
+  midnight: {
+    overlayColor: '#120a24',
+    symbolColor: '#c4b5fd',
+    bgColor: '#090514',
+    borderColor: '#c084fc',
+    isDark: true
   },
   'coffee-dark': {
-    overlayColor: '#1a0e06',
-    symbolColor: '#c8906a',
-    bgColor: '#1a0e06'
+    overlayColor: '#1b110b',
+    symbolColor: '#d6b49a',
+    bgColor: '#120b07',
+    borderColor: '#f59e0b',
+    isDark: true
   },
-  'light': {
-    overlayColor: '#f5f0eb',
-    symbolColor: '#8a7060',
-    bgColor: '#f5f0eb'
-  },
-  'moss': {
-    overlayColor: '#0e1611',
-    symbolColor: '#8ba888',
-    bgColor: '#0e1611'
+  moss: {
+    overlayColor: '#0a1810',
+    symbolColor: '#86efac',
+    bgColor: '#06110b',
+    borderColor: '#34d399',
+    isDark: true
   }
 };
 
-// Directories setup
 function getResourceDir(name) {
-  const localDir = path.join(__dirname, name);
-  if (fs.existsSync(localDir)) return localDir;
-  const parentDir = path.join(__dirname, '..', name);
-  if (fs.existsSync(parentDir)) return parentDir;
-  const resDir = path.join(process.resourcesPath, name);
-  if (fs.existsSync(resDir)) return resDir;
-  return localDir;
+  const candidates = [
+    path.join(__dirname, name),
+    path.join(__dirname, '..', name),
+    process.resourcesPath ? path.join(process.resourcesPath, name) : '',
+    process.resourcesPath ? path.join(process.resourcesPath, 'app.asar.unpacked', name) : ''
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    if (fs.existsSync(dir)) return dir;
+  }
+  return path.join(__dirname, name);
 }
 
 const publicDir = getResourceDir('public');
 const serverDir = getResourceDir('server');
-const dataDir = app.isPackaged 
-  ? path.join(app.getPath('userData'), 'data') 
+const nativeDir = getResourceDir('native');
+const sidecarDir = getResourceDir('sidecar');
+const dataDir = app.isPackaged
+  ? path.join(app.getPath('userData'), 'data')
   : path.join(__dirname, '..', 'data');
 
 const iconIcoPath = path.join(publicDir, 'icon.ico');
 const iconPngPath = path.join(publicDir, 'logo.png');
 const appIconPath = fs.existsSync(iconIcoPath) ? iconIcoPath : iconPngPath;
-
-// Window State Persistence (Discord-grade: remembers size, position, maximized & theme)
 const stateFilePath = path.join(app.getPath('userData'), 'window-state.json');
 
+// ---------------------------------------------------------------------------
+// Generic Line-Delimited JSON-RPC Sidecar Client (for C++17 & Python 3.14)
+// ---------------------------------------------------------------------------
+class JsonSidecarClient {
+  constructor(name, executable, args, options = {}) {
+    this.name = name;
+    this.executable = executable;
+    this.args = args;
+    this.options = options;
+    this.proc = null;
+    this.rl = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.readyMeta = null;
+    this.lastError = null;
+    this.onEvent = options.onEvent || (() => {});
+  }
+
+  start() {
+    if (this.proc) return true;
+    try {
+      this.proc = spawn(this.executable, this.args, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: { ...process.env, ...(this.options.env || {}) }
+      });
+
+      this.proc.on('error', (err) => {
+        this.lastError = err.message;
+        console.warn(`[Sidecar:${this.name}] spawn error:`, err.message);
+        this._rejectAll(err);
+        this.proc = null;
+      });
+
+      this.proc.stderr.on('data', (chunk) => {
+        const msg = chunk.toString('utf8').trim();
+        if (msg) console.warn(`[Sidecar:${this.name} stderr]`, msg);
+      });
+
+      this.proc.on('exit', (code) => {
+        console.log(`[Sidecar:${this.name}] exited with code ${code}`);
+        this._rejectAll(new Error(`${this.name} exited (${code})`));
+        this.proc = null;
+      });
+
+      this.rl = readline.createInterface({ input: this.proc.stdout });
+      this.rl.on('line', (line) => {
+        const clean = line.trim();
+        if (!clean) return;
+        let parsed = null;
+        try {
+          parsed = JSON.parse(clean);
+        } catch (_) {
+          return;
+        }
+        if (parsed.id && this.pending.has(String(parsed.id))) {
+          const entry = this.pending.get(String(parsed.id));
+          this.pending.delete(String(parsed.id));
+          clearTimeout(entry.timer);
+          if (parsed.ok) entry.resolve(parsed.result || {});
+          else entry.reject(new Error(parsed.error || `${this.name} RPC failed`));
+        } else if (parsed.event) {
+          if (parsed.event === 'ready') this.readyMeta = parsed;
+          this.onEvent(parsed);
+        }
+      });
+      return true;
+    } catch (err) {
+      this.lastError = err.message;
+      return false;
+    }
+  }
+
+  _rejectAll(err) {
+    for (const [, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(err);
+    }
+    this.pending.clear();
+  }
+
+  call(method, params = {}, timeoutMs = 10000) {
+    return new Promise((resolve, reject) => {
+      if (!this.proc || !this.proc.stdin || this.proc.stdin.destroyed) {
+        if (!this.start()) {
+          return reject(new Error(`${this.name} unavailable: ${this.lastError || 'not started'}`));
+        }
+      }
+      const id = String(this.nextId++);
+      const timer = setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          reject(new Error(`${this.name}.${method} timeout`));
+        }
+      }, timeoutMs);
+
+      this.pending.set(id, { resolve, reject, timer });
+      const payload = JSON.stringify({ id, method, ...params, params }) + '\n';
+      try {
+        this.proc.stdin.write(payload, 'utf8');
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
+      }
+    });
+  }
+
+  stop() {
+    if (!this.proc) return;
+    try {
+      this.proc.stdin.write(JSON.stringify({ id: 'bye', method: 'quit', params: {} }) + '\n');
+    } catch (_) {}
+    const p = this.proc;
+    this.proc = null;
+    setTimeout(() => {
+      try { p.kill(); } catch (_) {}
+    }, 300);
+  }
+}
+
+let cppNative = null;
+let pyEngine = null;
+
+function resolvePythonExe() {
+  const candidates = [
+    process.env.NC_PYTHON_EXE,
+    'D:\\python\\python.exe',
+    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python', 'Python314', 'python.exe'),
+    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python', 'Python313', 'python.exe'),
+    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python', 'Python312', 'python.exe'),
+    'python'
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (p === 'python' || fs.existsSync(p)) return p;
+  }
+  return 'python';
+}
+
+function startMultiLanguageSidecars() {
+  // 1. Start C++17 Win32 Native Helper
+  const cppExe = path.join(nativeDir, 'nc_win32.exe');
+  if (fs.existsSync(cppExe)) {
+    cppNative = new JsonSidecarClient('CppWin32', cppExe, [], {
+      onEvent: (ev) => {
+        if (ev.event === 'hotkey' && ev.action === 'toggle_window') {
+          toggleMainWindowFromHotkey();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('global-hotkey', ev);
+          }
+        } else if (ev.event === 'idle') {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('idle-changed', ev);
+          }
+        } else if (ev.event === 'dnd') {
+          systemDndBusy = Boolean(ev.busy);
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('dnd-changed', ev);
+          }
+        }
+      }
+    });
+    cppNative.start();
+  } else {
+    console.warn('[Desktop] C++ helper not found at:', cppExe);
+  }
+
+  // 2. Start Python 3.14 Cache / Crypto / Media Engine
+  const pyScript = path.join(sidecarDir, 'nc_engine.py');
+  if (fs.existsSync(pyScript)) {
+    const pyExe = resolvePythonExe();
+    pyEngine = new JsonSidecarClient('PythonEngine', pyExe, ['-u', pyScript], {
+      env: {
+        NC_DATA_DIR: path.join(app.getPath('userData'), 'data'),
+        PYTHONIOENCODING: 'utf-8'
+      }
+    });
+    pyEngine.start();
+  } else {
+    console.warn('[Desktop] Python engine not found at:', pyScript);
+  }
+}
+
+function getWindowHwndDecimal(win) {
+  if (!win || win.isDestroyed()) return '0';
+  try {
+    const buf = win.getNativeWindowHandle();
+    if (buf.length >= 8) return buf.readBigUInt64LE(0).toString();
+    if (buf.length >= 4) return String(buf.readUInt32LE(0));
+  } catch (_) {}
+  return '0';
+}
+
+function syncCppWindowChrome() {
+  if (!cppNative || !mainWindow || mainWindow.isDestroyed() || process.platform !== 'win32') return;
+  const hwnd = getWindowHwndDecimal(mainWindow);
+  if (!hwnd || hwnd === '0') return;
+  const cfg = THEME_CONFIG[currentTheme] || THEME_CONFIG.dark;
+  cppNative.call('apply_dwm', { hwnd: Number(hwnd), dark: cfg.isDark, borderColor: cfg.borderColor }).catch(() => {});
+  if (screenProtectionEnabled) {
+    cppNative.call('set_screen_protection', { hwnd: Number(hwnd), enabled: true }).catch(() => {});
+  }
+}
+
+function toggleMainWindowFromHotkey() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) {
+    mainWindow.hide();
+  } else {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+}
+
 function loadWindowState() {
-  const defaultState = { width: 1280, height: 850, isMaximized: false, theme: 'dark' };
+  const defaultState = { width: 1320, height: 860, isMaximized: false, theme: 'dark' };
   try {
     if (fs.existsSync(stateFilePath)) {
       const data = JSON.parse(fs.readFileSync(stateFilePath, 'utf8'));
       if (data.x !== undefined && data.y !== undefined) {
-        const visible = screen.getAllDisplays().some(display => {
+        const visible = screen.getAllDisplays().some((display) => {
           const { x, y, width, height } = display.bounds;
           return data.x >= x && data.x <= x + width && data.y >= y && data.y <= y + height;
         });
@@ -128,7 +361,7 @@ function loadWindowState() {
 }
 
 function saveWindowState() {
-  if (!mainWindow) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   try {
     const isMax = mainWindow.isMaximized();
     const bounds = mainWindow.getNormalBounds ? mainWindow.getNormalBounds() : mainWindow.getBounds();
@@ -144,94 +377,80 @@ function saveWindowState() {
   } catch (_) {}
 }
 
-// Start built-in local backend server
 function startBackend() {
   try {
     const backendPath = path.join(serverDir, 'local-backend.js');
     if (fs.existsSync(backendPath)) {
-      console.log('[Discord-Desktop] Starting local backend from:', backendPath);
       const { createLocalBackend } = require(backendPath);
       serverInstance = createLocalBackend({ publicDir, dataDir });
       serverInstance.listen(PORT, HOST, () => {
-        console.log(`[Discord-Desktop] Local backend active on http://${HOST}:${PORT}`);
+        console.log(`[NonsenseDesktop] Local server ready at http://${HOST}:${PORT}`);
       });
       serverInstance.on('error', (err) => {
-        if (err.code === 'EADDRINUSE') {
-          console.log(`[Discord-Desktop] Port ${PORT} already active, connecting to existing instance.`);
-        } else {
-          console.error('[Discord-Desktop] Backend error:', err);
+        if (err.code !== 'EADDRINUSE') {
+          console.error('[NonsenseDesktop] Backend error:', err);
         }
       });
     }
   } catch (err) {
-    console.error('[Discord-Desktop] Failed to start backend:', err);
+    console.error('[NonsenseDesktop] Failed to start backend:', err);
   }
 }
 
-// Setup Media & Screen Sharing Permissions (Discord WebRTC & Screen Sharing)
 function setupPermissions() {
   const ses = session.defaultSession;
-  
-  // Spellchecker languages: Russian and English
   try {
     ses.setSpellCheckerLanguages(['ru-RU', 'en-US']);
   } catch (_) {}
 
-  // Auto-grant permissions for calls, camera, mic, screen sharing and notifications
   ses.setPermissionRequestHandler((_webContents, permission, callback) => {
     const allowed = ['media', 'notifications', 'display-capture', 'clipboard-read', 'clipboard-sanitized-write'];
     callback(allowed.includes(permission) || permission.startsWith('media:'));
   });
-
   ses.setPermissionCheckHandler(() => true);
 
-  // Screen Sharing desktopCapturer handler (seamless Discord-style screen streaming)
   ses.setDisplayMediaRequestHandler((_request, callback) => {
     desktopCapturer.getSources({ types: ['screen', 'window'] }).then((sources) => {
-      if (sources.length > 0) {
-        callback({ video: sources[0] });
-      } else {
-        callback({});
-      }
+      if (sources.length > 0) callback({ video: sources[0] });
+      else callback({});
     }).catch(() => callback({}));
   });
 }
 
-// Deep linking handler: nonsense://chat/<chatId>
 function handleDeepLink(urlStr) {
-  if (!urlStr || !urlStr.startsWith('nonsense://')) return;
+  if (!urlStr || (!urlStr.startsWith('nonsense://') && !urlStr.startsWith('nonsensechat://'))) return;
   try {
-    const raw = urlStr.replace('nonsense://', '');
-    const match = raw.match(/(?:chat|open)\/([a-zA-Z0-9_\-]+)/);
-    if (match && match[1] && mainWindow) {
-      const chatId = match[1];
-      mainWindow.webContents.send('open-chat', chatId);
-      mainWindow.webContents.executeJavaScript(`try { if (typeof openChatById === 'function') openChatById(${JSON.stringify(chatId)}); } catch(e){}`);
+    const clean = urlStr.replace(/^nonsensechat:\/\//i, '').replace(/^nonsense:\/\//i, '');
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('deep-link', clean);
+      const chatMatch = clean.match(/(?:chat|open)\/([a-zA-Z0-9_\-]+)/);
+      if (chatMatch && chatMatch[1]) {
+        mainWindow.webContents.send('open-chat', chatMatch[1]);
+      }
     }
   } catch (e) {
-    console.error('[Discord-Desktop] Deep link error:', e);
+    console.error('[NonsenseDesktop] Deep link error:', e);
   }
 }
 
 function createWindow() {
   const windowState = loadWindowState();
-  currentTheme = windowState.theme || 'dark';
-  const themeCfg = THEME_CONFIG[currentTheme] || THEME_CONFIG['dark'];
+  currentTheme = THEME_CONFIG[windowState.theme] ? windowState.theme : 'dark';
+  const themeCfg = THEME_CONFIG[currentTheme];
 
   let icon = null;
   if (fs.existsSync(appIconPath)) {
     icon = nativeImage.createFromPath(appIconPath);
   }
 
-  // Discord-style window with custom title bar overlay matching website themes
   mainWindow = new BrowserWindow({
-    width: windowState.width || 1280,
-    height: windowState.height || 850,
+    width: windowState.width || 1320,
+    height: windowState.height || 860,
     x: windowState.x,
     y: windowState.y,
-    minWidth: 840,
-    minHeight: 560,
-    title: 'Nonsense Chat',
+    minWidth: 880,
+    minHeight: 580,
+    title: 'NonsenseChat Desktop',
     icon: icon || undefined,
     backgroundColor: themeCfg.bgColor,
     autoHideMenuBar: true,
@@ -253,12 +472,10 @@ function createWindow() {
   });
 
   Menu.setApplicationMenu(null);
-
   if (windowState.isMaximized) {
     mainWindow.maximize();
   }
 
-  // Open external links in user's default browser (Discord behavior)
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
       shell.openExternal(url);
@@ -268,18 +485,17 @@ function createWindow() {
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const allowedLocal = `http://${HOST}:${PORT}`;
-    if (!url.startsWith(allowedLocal) && !url.startsWith(`http://localhost:${PORT}`)) {
+    const allowedDev = 'http://localhost:5173';
+    if (!url.startsWith(allowedLocal) && !url.startsWith(`http://localhost:${PORT}`) && !url.startsWith(allowedDev)) {
       event.preventDefault();
       shell.openExternal(url);
     }
   });
 
-  // Discord-style Context Menu (Cut, Copy, Paste, Google Search, Open link, Save image)
+  // Native Telegram Desktop right-click spellcheck & text menu for inputs/selection
   mainWindow.webContents.on('context-menu', (_event, params) => {
     const menuTemplate = [];
-
-    // Spellcheck suggestions
-    if (params.misspelledWord && params.dictionarySuggestions && params.dictionarySuggestions.length > 0) {
+    if (params.misspelledWord && params.dictionarySuggestions?.length) {
       for (const suggestion of params.dictionarySuggestions.slice(0, 4)) {
         menuTemplate.push({
           label: suggestion,
@@ -288,8 +504,6 @@ function createWindow() {
       }
       menuTemplate.push({ type: 'separator' });
     }
-
-    // Text editing fields
     if (params.isEditable) {
       menuTemplate.push(
         { label: 'Отменить', role: 'undo' },
@@ -300,73 +514,58 @@ function createWindow() {
         { label: 'Вставить', role: 'paste' },
         { label: 'Выделить всё', role: 'selectAll' }
       );
-    } else if (params.selectionText && params.selectionText.trim().length > 0) {
+    } else if (params.selectionText?.trim()) {
       menuTemplate.push(
         { label: 'Копировать', role: 'copy' },
-        { type: 'separator' },
         {
           label: 'Искать в Google',
           click: () => shell.openExternal(`https://www.google.com/search?q=${encodeURIComponent(params.selectionText.trim())}`)
         }
       );
     }
-
-    // Links
     if (params.linkURL) {
       if (menuTemplate.length > 0) menuTemplate.push({ type: 'separator' });
       menuTemplate.push(
-        {
-          label: 'Открыть ссылку в браузере',
-          click: () => shell.openExternal(params.linkURL)
-        },
-        {
-          label: 'Скопировать адрес ссылки',
-          click: () => clipboard.writeText(params.linkURL)
-        }
+        { label: 'Открыть ссылку в браузере', click: () => shell.openExternal(params.linkURL) },
+        { label: 'Копировать адрес ссылки', click: () => clipboard.writeText(params.linkURL) }
       );
     }
-
-    // Images
     if (params.hasImageContents && params.srcURL) {
       if (menuTemplate.length > 0) menuTemplate.push({ type: 'separator' });
       menuTemplate.push(
-        {
-          label: 'Копировать изображение',
-          click: () => mainWindow.webContents.copyImageAt(params.x, params.y)
-        },
-        {
-          label: 'Открыть изображение в браузере',
-          click: () => shell.openExternal(params.srcURL)
-        }
+        { label: 'Копировать изображение', click: () => mainWindow.webContents.copyImageAt(params.x, params.y) }
       );
     }
-
     if (menuTemplate.length > 0) {
-      const contextMenu = Menu.buildFromTemplate(menuTemplate);
-      contextMenu.popup({ window: mainWindow, x: params.x, y: params.y });
+      Menu.buildFromTemplate(menuTemplate).popup({ window: mainWindow, x: params.x, y: params.y });
     }
   });
 
-  // Load genuine backend web application (public/index.html)
-  mainWindow.loadURL(`http://${HOST}:${PORT}`);
+  // Load React Telegram Desktop UI (or dev Vite server if specified)
+  const devUrl = process.env.NC_DEV_URL;
+  const reactBuiltHtml = path.join(publicDir, 'react-app', 'index.html');
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else if (fs.existsSync(reactBuiltHtml)) {
+    mainWindow.loadURL(`http://${HOST}:${PORT}/react-app/`);
+  } else {
+    mainWindow.loadURL(`http://${HOST}:${PORT}/`);
+  }
 
   mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
-    mainWindow.focus();
-
-    // Check for deep link on startup
-    const startLink = process.argv.find(arg => arg.startsWith('nonsense://'));
-    if (startLink) {
-      handleDeepLink(startLink);
+    const startHidden = process.argv.includes('--hidden');
+    if (!startHidden) {
+      mainWindow.show();
+      mainWindow.focus();
     }
+    syncCppWindowChrome();
+    const startLink = process.argv.find((arg) => arg.startsWith('nonsense://') || arg.startsWith('nonsensechat://'));
+    if (startLink) handleDeepLink(startLink);
   });
 
-  // Taskbar flash reset on focus
   mainWindow.on('focus', () => {
     if (mainWindow) mainWindow.flashFrame(false);
   });
-
-  // Save geometry on resize / move
   mainWindow.on('resize', saveWindowState);
   mainWindow.on('move', saveWindowState);
   mainWindow.on('maximize', () => {
@@ -378,23 +577,20 @@ function createWindow() {
     saveWindowState();
   });
 
-  // Discord-style Close Behavior: Minimize to Tray on Close
   mainWindow.on('close', (event) => {
     if (!isQuitting) {
       event.preventDefault();
       saveWindowState();
       mainWindow.hide();
-
       if (!firstMinimizeShown && tray && Notification.isSupported()) {
         firstMinimizeShown = true;
         try {
-          const n = new Notification({
-            title: 'Nonsense Chat свёрнут в трей',
-            body: 'Приложение продолжает работать в фоне и принимать сообщения.',
+          new Notification({
+            title: 'NonsenseChat свёрнут в трей',
+            body: 'Мессенджер работает в фоне. Горячая клавиша: Ctrl+Alt+N.',
             icon: fs.existsSync(iconPngPath) ? iconPngPath : undefined,
             silent: true
-          });
-          n.show();
+          }).show();
         } catch (_) {}
       }
       return false;
@@ -406,86 +602,57 @@ function createWindow() {
     mainWindow = null;
   });
 
-  // Discord-style Keyboard Shortcuts
+  // Telegram Desktop Keyboard Shortcuts
   mainWindow.webContents.on('before-input-event', (event, input) => {
-    // F11: Fullscreen toggle
-    if (input.key === 'F11' && input.type === 'keyDown') {
+    if (input.type !== 'keyDown') return;
+    const key = input.key.toLowerCase();
+
+    if (input.key === 'F11') {
       mainWindow.setFullScreen(!mainWindow.isFullScreen());
       event.preventDefault();
-    }
-    // F12 or Ctrl+Shift+I: DevTools
-    if ((input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) && input.type === 'keyDown') {
+    } else if (input.key === 'F12' || (input.control && input.shift && key === 'i')) {
       mainWindow.webContents.toggleDevTools();
       event.preventDefault();
-    }
-    // Ctrl+R or F5: Reload
-    if ((input.key === 'F5' || (input.control && input.key.toLowerCase() === 'r')) && input.type === 'keyDown') {
+    } else if (input.key === 'F5' || (input.control && key === 'r')) {
       mainWindow.webContents.reload();
       event.preventDefault();
-    }
-    // Zoom shortcuts (Ctrl + Plus, Ctrl + Minus, Ctrl + 0)
-    if (input.control && (input.key === '=' || input.key === '+') && input.type === 'keyDown') {
-      const curZoom = mainWindow.webContents.getZoomFactor();
-      mainWindow.webContents.setZoomFactor(Math.min(curZoom + 0.1, 2.0));
+    } else if (input.control && (input.key === '=' || input.key === '+')) {
+      mainWindow.webContents.setZoomFactor(Math.min(mainWindow.webContents.getZoomFactor() + 0.1, 2.0));
       event.preventDefault();
-    }
-    if (input.control && input.key === '-' && input.type === 'keyDown') {
-      const curZoom = mainWindow.webContents.getZoomFactor();
-      mainWindow.webContents.setZoomFactor(Math.max(curZoom - 0.1, 0.7));
+    } else if (input.control && input.key === '-') {
+      mainWindow.webContents.setZoomFactor(Math.max(mainWindow.webContents.getZoomFactor() - 0.1, 0.7));
       event.preventDefault();
-    }
-    if (input.control && input.key === '0' && input.type === 'keyDown') {
+    } else if (input.control && key === '0') {
       mainWindow.webContents.setZoomFactor(1.0);
       event.preventDefault();
-    }
-    // Esc: Close active modal or dialog
-    if (input.key === 'Escape' && input.type === 'keyDown') {
-      mainWindow.webContents.executeJavaScript(`
-        try {
-          const openModal = document.querySelector('.modal:not(.hidden)');
-          if (openModal) {
-            const mId = openModal.id;
-            if (mId && typeof closeModal === 'function') closeModal(mId);
-            else openModal.classList.add('hidden');
-          } else if (typeof closeRightPanel === 'function') {
-            closeRightPanel();
-          }
-        } catch (_) {}
-      `);
-    }
-    // Ctrl+W: Minimize to tray (Discord behavior)
-    if (input.control && input.key.toLowerCase() === 'w' && input.type === 'keyDown') {
+    } else if (input.control && key === 'k') {
+      mainWindow.webContents.send('desktop-shortcut', { action: 'global-search' });
+      event.preventDefault();
+    } else if (input.control && key === 'w') {
       mainWindow.hide();
       event.preventDefault();
-    }
-    // Ctrl+Q: Full Quit
-    if (input.control && input.key.toLowerCase() === 'q' && input.type === 'keyDown') {
+    } else if (input.control && key === 'q') {
       isQuitting = true;
       app.quit();
+      event.preventDefault();
     }
   });
 }
 
-// Discord-style System Tray
 function createTray() {
   let icon = null;
-  if (fs.existsSync(iconPngPath)) {
-    icon = nativeImage.createFromPath(iconPngPath);
-  } else if (fs.existsSync(iconIcoPath)) {
-    icon = nativeImage.createFromPath(iconIcoPath);
-  }
-
+  if (fs.existsSync(iconPngPath)) icon = nativeImage.createFromPath(iconPngPath);
+  else if (fs.existsSync(iconIcoPath)) icon = nativeImage.createFromPath(iconIcoPath);
   if (!icon) return;
 
   tray = new Tray(icon.resize({ width: 16, height: 16 }));
-  tray.setToolTip('Nonsense Chat');
+  tray.setToolTip('NonsenseChat Desktop');
 
   const updateTrayMenu = () => {
     const isAutoStart = app.getLoginItemSettings().openAtLogin;
-
     const contextMenu = Menu.buildFromTemplate([
       {
-        label: 'Открыть Nonsense Chat',
+        label: 'Открыть NonsenseChat (Ctrl+Alt+N)',
         click: () => {
           if (mainWindow) {
             if (mainWindow.isMinimized()) mainWindow.restore();
@@ -494,51 +661,38 @@ function createTray() {
           }
         }
       },
-      {
-        label: 'Свернуть в трей',
-        click: () => {
-          if (mainWindow) mainWindow.hide();
-        }
-      },
+      { label: 'Свернуть в трей', click: () => mainWindow?.hide() },
       { type: 'separator' },
       {
         label: 'Без звука уведомлений',
         type: 'checkbox',
         checked: notificationMuted,
-        click: (item) => {
-          notificationMuted = item.checked;
-        }
+        click: (item) => { notificationMuted = item.checked; }
+      },
+      {
+        label: 'Умный «Не беспокоить» в играх',
+        type: 'checkbox',
+        checked: autoDndOnFullscreen,
+        click: (item) => { autoDndOnFullscreen = item.checked; }
       },
       {
         label: 'Запускать при старте Windows',
         type: 'checkbox',
         checked: isAutoStart,
         click: (item) => {
-          app.setLoginItemSettings({
-            openAtLogin: item.checked,
-            args: ['--hidden']
-          });
+          app.setLoginItemSettings({ openAtLogin: item.checked, args: ['--hidden'] });
         }
       },
       {
         label: 'Очистить кэш и перезагрузить',
         click: () => {
-          if (mainWindow) {
-            session.defaultSession.clearCache().then(() => {
-              mainWindow.reload();
-            });
-          }
+          session.defaultSession.clearCache().then(() => mainWindow?.reload());
         }
       },
-      {
-        label: 'Перезагрузить приложение',
-        click: () => {
-          if (mainWindow) mainWindow.reload();
-        }
-      },
+      { label: 'Перезагрузить интерфейс', click: () => mainWindow?.reload() },
       { type: 'separator' },
       {
-        label: 'Выйти из Nonsense Chat',
+        label: 'Выйти из NonsenseChat',
         click: () => {
           isQuitting = true;
           app.quit();
@@ -549,35 +703,31 @@ function createTray() {
   };
 
   updateTrayMenu();
-
-  // Click & Double-click restore window
   tray.on('click', () => {
-    if (mainWindow) {
-      if (mainWindow.isVisible() && !mainWindow.isMinimized()) {
-        mainWindow.focus();
-      } else {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
-      }
-    }
-  });
-
-  tray.on('double-click', () => {
-    if (mainWindow) {
+    if (!mainWindow) return;
+    if (mainWindow.isVisible() && !mainWindow.isMinimized()) mainWindow.focus();
+    else {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
     }
   });
+  tray.on('double-click', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
 }
 
-// Dynamic Theme Synchronization (Matching website themes: dark, coffee-dark, light, moss)
+// ---------------------------------------------------------------------------
+// IPC Handlers: Window, Notifications, C++ Win32, Python Cache/Crypto/Pillow
+// ---------------------------------------------------------------------------
+
 ipcMain.on('theme-changed', (_event, themeName) => {
   if (!THEME_CONFIG[themeName]) return;
   currentTheme = themeName;
   const cfg = THEME_CONFIG[themeName];
-
   if (mainWindow && !mainWindow.isDestroyed()) {
     try {
       mainWindow.setTitleBarOverlay({
@@ -586,104 +736,77 @@ ipcMain.on('theme-changed', (_event, themeName) => {
         height: 32
       });
       mainWindow.setBackgroundColor(cfg.bgColor);
-    } catch (e) {
-      console.warn('[Discord-Desktop] setTitleBarOverlay error:', e);
-    }
+      syncCppWindowChrome();
+    } catch (_) {}
   }
   saveWindowState();
 });
 
 ipcMain.handle('get-current-theme', () => currentTheme);
 
-// Desktop Capturer sources for Discord-style Screen Share
 ipcMain.handle('get-desktop-sources', async (_event, types) => {
   try {
     const sources = await desktopCapturer.getSources({
       types: types || ['screen', 'window'],
       thumbnailSize: { width: 320, height: 180 }
     });
-    return sources.map(s => ({
+    return sources.map((s) => ({
       id: s.id,
       name: s.name,
       thumbnail: s.thumbnail ? s.thumbnail.toDataURL() : null
     }));
   } catch (e) {
-    console.error('[Discord-Desktop] get-desktop-sources error:', e);
     return [];
   }
 });
 
-// Discord-style Native Windows Toast Notifications
 ipcMain.on('show-notification', (_event, data) => {
   if (!Notification.isSupported() || notificationMuted) return;
+  if (autoDndOnFullscreen && systemDndBusy) return;
 
   const title = typeof data === 'string' ? data : (data.title || 'NonsenseChat');
   const body = typeof data === 'object' ? (data.body || '') : '';
   const chatId = typeof data === 'object' ? data.chatId : null;
   const silent = typeof data === 'object' ? Boolean(data.silent) : false;
-
-  let icon = fs.existsSync(iconPngPath) ? iconPngPath : undefined;
-  if (data && typeof data === 'object' && data.icon && typeof data.icon === 'string') {
-    if (fs.existsSync(data.icon)) {
-      icon = data.icon;
-    }
-  }
+  const icon = fs.existsSync(iconPngPath) ? iconPngPath : undefined;
 
   try {
-    const notification = new Notification({
-      title: title,
-      body: body,
-      icon: icon,
-      silent: silent
-    });
-
+    const notification = new Notification({ title, body, icon, silent });
     notification.on('click', () => {
       if (mainWindow) {
         if (mainWindow.isMinimized()) mainWindow.restore();
         if (!mainWindow.isVisible()) mainWindow.show();
         mainWindow.focus();
         mainWindow.flashFrame(false);
-        if (chatId) {
-          mainWindow.webContents.send('open-chat', chatId);
-          mainWindow.webContents.executeJavaScript(`try { if (typeof openChatById === 'function') openChatById(${JSON.stringify(chatId)}); } catch(e){}`);
-        }
+        if (chatId) mainWindow.webContents.send('open-chat', chatId);
       }
     });
-
     notification.show();
-
-    // Flash taskbar icon if window is not active or minimized
     if (mainWindow && (!mainWindow.isFocused() || mainWindow.isMinimized())) {
       mainWindow.flashFrame(true);
     }
-  } catch (err) {
-    console.warn('Native notification error:', err);
-  }
+  } catch (_) {}
 });
 
-// Window focus query
 ipcMain.handle('is-window-focused', () => {
   return mainWindow ? (mainWindow.isFocused() && !mainWindow.isMinimized() && mainWindow.isVisible()) : false;
 });
 
-// Flash taskbar window
 ipcMain.on('flash-window', (_event, flag) => {
   if (mainWindow) mainWindow.flashFrame(Boolean(flag));
 });
 
-// Update unread count (for system tray tooltip & taskbar badge)
 ipcMain.on('set-unread-count', (_event, count) => {
   const n = Number(count) || 0;
   if (tray) {
-    tray.setToolTip(n > 0 ? `NonsenseChat (${n} непрочитанных)` : 'NonsenseChat');
+    tray.setToolTip(n > 0 ? `NonsenseChat (${n} непрочитанных)` : 'NonsenseChat Desktop');
   }
   if (mainWindow && process.platform === 'win32') {
     if (n > 0) {
       try {
         const text = n > 99 ? '99+' : String(n);
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="#ef4444" stroke="#ffffff" stroke-width="2"/><text x="16" y="21" font-size="${text.length > 2 ? 11 : 14}" font-family="Segoe UI, sans-serif" font-weight="bold" fill="#ffffff" text-anchor="middle">${text}</text></svg>`;
-        const badge = nativeImage.createFromBuffer(Buffer.from(svg));
-        mainWindow.setOverlayIcon(badge, `${n} непрочитанных`);
+        mainWindow.setOverlayIcon(nativeImage.createFromBuffer(Buffer.from(svg)), `${n} непрочитанных`);
       } catch (_) {
         mainWindow.setOverlayIcon(null, '');
       }
@@ -691,72 +814,248 @@ ipcMain.on('set-unread-count', (_event, count) => {
       mainWindow.setOverlayIcon(null, '');
     }
   }
-  if (app.setBadgeCount) {
-    try { app.setBadgeCount(n); } catch (_) {}
-  }
 });
 
-// Window Control IPC
-ipcMain.on('window-minimize', () => {
-  if (mainWindow) mainWindow.minimize();
-});
-
+ipcMain.on('window-minimize', () => mainWindow?.minimize());
 ipcMain.on('window-maximize', () => {
-  if (mainWindow) {
-    if (mainWindow.isMaximized()) mainWindow.unmaximize();
-    else mainWindow.maximize();
+  if (!mainWindow) return;
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
+});
+ipcMain.on('window-close', () => mainWindow?.close());
+ipcMain.on('window-hide', () => mainWindow?.hide());
+ipcMain.handle('window-is-maximized', () => (mainWindow ? mainWindow.isMaximized() : false));
+
+ipcMain.handle('get-autostart', () => app.getLoginItemSettings().openAtLogin);
+ipcMain.handle('set-autostart', (_e, enabled) => {
+  app.setLoginItemSettings({ openAtLogin: Boolean(enabled), args: ['--hidden'] });
+  return app.getLoginItemSettings().openAtLogin;
+});
+
+ipcMain.handle('set-auto-dnd', (_e, enabled) => {
+  autoDndOnFullscreen = Boolean(enabled);
+  return autoDndOnFullscreen;
+});
+
+// C++17 Win32 Calls
+ipcMain.handle('native-status', async () => {
+  const cpp = cppNative ? await cppNative.call('status').catch((e) => ({ error: e.message })) : { error: 'not running' };
+  const py = pyEngine ? await pyEngine.call('status').catch((e) => ({ error: e.message })) : { error: 'not running' };
+  return {
+    nodeVersion: process.version,
+    electronVersion: process.versions.electron,
+    chromiumVersion: process.versions.chrome,
+    cpp,
+    python: py,
+    screenProtectionEnabled,
+    systemDndBusy,
+    autoDndOnFullscreen
+  };
+});
+
+ipcMain.handle('set-screen-protection', async (_e, enabled) => {
+  screenProtectionEnabled = Boolean(enabled);
+  if (!cppNative || !mainWindow) return { protected: false };
+  const hwnd = Number(getWindowHwndDecimal(mainWindow));
+  return await cppNative.call('set_screen_protection', { hwnd, enabled: screenProtectionEnabled }).catch(() => ({ protected: false }));
+});
+
+ipcMain.handle('set-afk-threshold', async (_e, seconds) => {
+  if (!cppNative) return { afkThresholdSec: seconds };
+  return await cppNative.call('set_afk_threshold', { seconds: Number(seconds) || 300 }).catch(() => ({}));
+});
+
+// Python 3.14 Engine Calls (SQLite FTS5, Pillow, AES-256-GCM Export)
+ipcMain.handle('py-cache-chats', async (_e, chats) => {
+  if (!pyEngine) return { synced: 0 };
+  return await pyEngine.call('cache_chats', { chats }).catch(() => ({ synced: 0 }));
+});
+
+ipcMain.handle('py-cache-messages', async (_e, payload) => {
+  if (!pyEngine) return { synced: 0 };
+  return await pyEngine.call('cache_messages', payload).catch(() => ({ synced: 0 }));
+});
+
+ipcMain.handle('py-search-messages', async (_e, payload) => {
+  if (!pyEngine) return { hits: [] };
+  return await pyEngine.call('search_messages', payload).catch(() => ({ hits: [] }));
+});
+
+ipcMain.handle('py-get-cached-messages', async (_e, payload) => {
+  if (!pyEngine) return { messages: [] };
+  return await pyEngine.call('get_cached_messages', payload).catch(() => ({ messages: [] }));
+});
+
+ipcMain.handle('py-clear-cache', async () => {
+  if (!pyEngine) return { cleared: false };
+  return await pyEngine.call('clear_cache', {}).catch(() => ({ cleared: false }));
+});
+
+ipcMain.handle('py-optimize-image', async (_e, payload) => {
+  if (!pyEngine) throw new Error('Python Pillow unavailable');
+  return await pyEngine.call('optimize_image', payload, 20000);
+});
+
+ipcMain.handle('capture-screenshot', async (_e, hideFirst) => {
+  const wasVisible = mainWindow ? mainWindow.isVisible() : false;
+  if (hideFirst && mainWindow && wasVisible) {
+    mainWindow.hide();
+    await new Promise((r) => setTimeout(r, 240));
+  }
+  try {
+    if (pyEngine) {
+      return await pyEngine.call('capture_screenshot', {}, 15000);
+    }
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1600, height: 900 } });
+    if (sources[0]?.thumbnail) {
+      return {
+        dataUrl: sources[0].thumbnail.toDataURL(),
+        fileName: `screenshot_${Date.now()}.png`
+      };
+    }
+    throw new Error('Не удалось сделать скриншот');
+  } finally {
+    if (hideFirst && mainWindow && wasVisible) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
   }
 });
 
-ipcMain.on('window-close', () => {
-  if (mainWindow) mainWindow.close();
+ipcMain.handle('export-chat', async (_e, { chatName, messages, format, password }) => {
+  const ext = format === 'json' ? 'json' : format === 'ncvault' ? 'ncvault' : 'html';
+  const safeName = String(chatName || 'chat').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 48);
+  const res = await dialog.showSaveDialog(mainWindow, {
+    title: 'Экспорт истории чата — NonsenseChat',
+    defaultPath: path.join(app.getPath('downloads'), `${safeName}.${ext}`),
+    filters: [
+      ext === 'ncvault'
+        ? { name: 'NonsenseChat Encrypted Vault (AES-256-GCM)', extensions: ['ncvault'] }
+        : ext === 'json'
+        ? { name: 'JSON Archive', extensions: ['json'] }
+        : { name: 'Telegram-Style HTML Archive', extensions: ['html'] }
+    ]
+  });
+  if (res.canceled || !res.filePath) return { canceled: true };
+
+  if (pyEngine) {
+    const out = await pyEngine.call('export_chat', {
+      outPath: res.filePath,
+      chatName,
+      messages,
+      format: ext,
+      password: password || ''
+    }, 30000);
+    shell.showItemInFolder(res.filePath);
+    return out;
+  }
+
+  fs.writeFileSync(res.filePath, JSON.stringify({ chatName, messages }, null, 2), 'utf8');
+  shell.showItemInFolder(res.filePath);
+  return { outPath: res.filePath, count: (messages || []).length, format: 'json' };
 });
 
-ipcMain.handle('window-is-maximized', () => {
-  return mainWindow ? mainWindow.isMaximized() : false;
+ipcMain.handle('import-encrypted-chat', async (_e, password) => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: 'Открыть зашифрованный архив (.ncvault)',
+    filters: [{ name: 'NonsenseChat Vault', extensions: ['ncvault'] }],
+    properties: ['openFile']
+  });
+  if (res.canceled || !res.filePaths?.[0]) return { canceled: true };
+  if (!pyEngine) throw new Error('Python AES-256-GCM engine unavailable');
+  return await pyEngine.call('import_encrypted_chat', { inPath: res.filePaths[0], password }, 20000);
 });
 
-// Second instance focus & deep link
+// Native Save File Dialog & Clipboard Helpers
+ipcMain.handle('save-file-dialog', async (_e, { dataUrl, url, fileName }) => {
+  const cleanName = String(fileName || 'download.bin').replace(/[\\/:*?"<>|]+/g, '_');
+  const dlg = await dialog.showSaveDialog(mainWindow, {
+    title: 'Сохранить файл',
+    defaultPath: path.join(app.getPath('downloads'), cleanName)
+  });
+  if (dlg.canceled || !dlg.filePath) return { canceled: true };
+
+  if (dataUrl && dataUrl.startsWith('data:')) {
+    const commaIdx = dataUrl.indexOf(',');
+    const buf = Buffer.from(dataUrl.slice(commaIdx + 1), 'base64');
+    fs.writeFileSync(dlg.filePath, buf);
+    shell.showItemInFolder(dlg.filePath);
+    return { saved: true, path: dlg.filePath };
+  }
+
+  if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
+    await new Promise((resolve, reject) => {
+      const client = url.startsWith('https://') ? https : http;
+      client.get(url, (resp) => {
+        if (resp.statusCode && resp.statusCode >= 400) return reject(new Error(`HTTP ${resp.statusCode}`));
+        const ws = fs.createWriteStream(dlg.filePath);
+        resp.pipe(ws);
+        ws.on('finish', () => { ws.close(); resolve(); });
+        ws.on('error', reject);
+      }).on('error', reject);
+    });
+    shell.showItemInFolder(dlg.filePath);
+    return { saved: true, path: dlg.filePath };
+  }
+  throw new Error('No downloadable content');
+});
+
+ipcMain.handle('copy-image-data-url', (_e, dataUrl) => {
+  try {
+    const img = nativeImage.createFromDataURL(dataUrl);
+    if (!img.isEmpty()) {
+      clipboard.writeImage(img);
+      return true;
+    }
+  } catch (_) {}
+  return false;
+});
+
+ipcMain.on('copy-text', (_e, text) => {
+  if (typeof text === 'string') clipboard.writeText(text);
+});
+
+ipcMain.on('open-external', (_e, url) => {
+  if (typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'))) {
+    shell.openExternal(url);
+  }
+});
+
 app.on('second-instance', (_event, argv) => {
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
-
-    const link = argv.find(a => a.startsWith('nonsense://'));
+    const link = argv.find((a) => a.startsWith('nonsense://') || a.startsWith('nonsensechat://'));
     if (link) handleDeepLink(link);
   }
 });
 
-// App lifecycle
 app.whenReady().then(() => {
   setupPermissions();
   startBackend();
+  startMultiLanguageSidecars();
 
   setTimeout(() => {
     createWindow();
     createTray();
-  }, 350);
+  }, 250);
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
 app.on('before-quit', () => {
   isQuitting = true;
   saveWindowState();
+  cppNative?.stop();
+  pyEngine?.stop();
   if (serverInstance) {
-    try {
-      serverInstance.close();
-    } catch (_) {}
+    try { serverInstance.close(); } catch (_) {}
   }
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
+  if (process.platform !== 'darwin') app.quit();
 });
