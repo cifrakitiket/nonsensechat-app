@@ -54,7 +54,7 @@ export const WebRTCCallOverlay: React.FC = () => {
           isVideo: !!val.isVideo, chatId: val.chatId || '',
         });
         setCallState('ringing_in');
-        desktopBridge.notify('Входящий звонок', `${val.callerNick || 'Собеседник'} (${val.isVideo ? 'Видео' : 'Аудио'})`);
+        desktopBridge.notify('Входящий звонок', `${val.callerNick || 'Собеседник'} (${val.isVideo ? 'Видео' : 'Аудио'})`, val.chatId || '', false, val.callerAva || '');
       }
     });
     return () => unsub();

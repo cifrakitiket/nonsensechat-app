@@ -46,6 +46,7 @@ if exist "dist\Nonsense Chat-win32-x64\resources" (
     mkdir "staging"
     copy /Y "main.js" "staging\" >nul
     copy /Y "preload.js" "staging\" >nul
+    copy /Y "toast-preload.js" "staging\" >nul
     copy /Y "package.json" "staging\" >nul
     xcopy /E /I /Y "public" "staging\public" >nul
     xcopy /E /I /Y "server" "staging\server" >nul

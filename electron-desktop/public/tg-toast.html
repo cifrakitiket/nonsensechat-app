@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', Roboto, sans-serif;
+    user-select: none;
+  }
+  #stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 4px 6px 6px 6px;
+    width: 100%;
+  }
+  @keyframes tgSlideIn {
+    from { opacity: 0; transform: translateX(36px) scale(0.97); }
+    to { opacity: 1; transform: translateX(0) scale(1); }
+  }
+  .toast-card {
+    background: var(--bg, #17212b);
+    color: var(--fg, #f5f5f5);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 12px;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.52);
+    padding: 10px 12px;
+    cursor: pointer;
+    animation: tgSlideIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: background-color 0.12s ease;
+    position: relative;
+  }
+  .toast-card:hover {
+    background: var(--hover, #1d2936);
+  }
+  .toast-main {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+  .avatar-wrap {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    border-radius: 50%;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 17px;
+    color: #fff;
+    background: linear-gradient(135deg, var(--accent, #5288c1), #3b6ba5);
+  }
+  .avatar-wrap img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .content {
+    flex: 1;
+    min-width: 0;
+  }
+  .top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 2px;
+  }
+  .title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--fg, #f5f5f5);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .act-btn {
+    border: none;
+    background: transparent;
+    color: var(--sub, #7f91a4);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+    opacity: 0.78;
+    transition: background 0.12s, opacity 0.12s, color 0.12s;
+  }
+  .act-btn:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--accent, #6ab3f3);
+    opacity: 1;
+  }
+  .close-btn:hover {
+    color: #ef4444;
+  }
+  .body {
+    font-size: 12.5px;
+    color: var(--sub, #9fb1c4);
+    line-height: 1.35;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+  .reply-row {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    gap: 6px;
+  }
+  .reply-input {
+    flex: 1;
+    background: var(--input, #242f3d);
+    border: none;
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: var(--fg, #f5f5f5);
+    font-size: 12.5px;
+    outline: none;
+  }
+  .reply-send {
+    border: none;
+    background: var(--accent, #6ab3f3);
+    color: #0e1621;
+    border-radius: 8px;
+    padding: 0 11px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .hide-all {
+    align-self: flex-end;
+    background: var(--bg, #17212b);
+    color: var(--sub, #7f91a4);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 999px;
+    padding: 3px 11px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  }
+  .hide-all:hover {
+    color: var(--fg, #f5f5f5);
+  }
+</style>
+</head>
+<body>
+<div id="stack"></div>
+<script>
+  const bridge = window.ToastBridge;
+  let state = { toasts: [], theme: {} };
+  let replyToastId = null;
+
+  const stackEl = document.getElementById('stack');
+  document.body.addEventListener('mouseenter', () => bridge.setHovered(true));
+  document.body.addEventListener('mouseleave', () => bridge.setHovered(false));
+
+  function applyTheme(t) {
+    if (!t) return;
+    document.documentElement.style.setProperty('--bg', t.bg || '#17212b');
+    document.documentElement.style.setProperty('--hover', t.hover || '#1d2936');
+    document.documentElement.style.setProperty('--fg', t.fg || '#f5f5f5');
+    document.documentElement.style.setProperty('--sub', t.sub || '#9fb1c4');
+    document.documentElement.style.setProperty('--accent', t.accent || '#6ab3f3');
+    document.documentElement.style.setProperty('--input', t.input || '#242f3d');
+  }
+
+  function render() {
+    applyTheme(state.theme);
+    const list = state.toasts || [];
+    stackEl.innerHTML = '';
+
+    list.forEach((t) => {
+      const card = document.createElement('div');
+      card.className = 'toast-card';
+      card.onclick = () => {
+        if (replyToastId === t.id) return;
+        bridge.clickToast(t.id, t.chatId || '');
+      };
+
+      const main = document.createElement('div');
+      main.className = 'toast-main';
+
+      const av = document.createElement('div');
+      av.className = 'avatar-wrap';
+      if (t.avatar) {
+        const img = document.createElement('img');
+        img.src = t.avatar;
+        img.onerror = () => { av.textContent = (t.title || 'N').trim().charAt(0).toUpperCase(); };
+        av.appendChild(img);
+      } else {
+        av.textContent = (t.title || 'N').trim().charAt(0).toUpperCase();
+      }
+
+      const content = document.createElement('div');
+      content.className = 'content';
+
+      const topRow = document.createElement('div');
+      topRow.className = 'top-row';
+
+      const title = document.createElement('div');
+      title.className = 'title';
+      title.textContent = t.title || 'NonsenseChat';
+
+      const actions = document.createElement('div');
+      actions.className = 'actions';
+
+      if (t.chatId) {
+        const replyBtn = document.createElement('button');
+        replyBtn.type = 'button';
+        replyBtn.className = 'act-btn';
+        replyBtn.textContent = 'Ответить';
+        replyBtn.onclick = (e) => {
+          e.stopPropagation();
+          replyToastId = replyToastId === t.id ? null : t.id;
+          bridge.setReplyMode(Boolean(replyToastId));
+          render();
+        };
+        actions.appendChild(replyBtn);
+      }
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'act-btn close-btn';
+      closeBtn.textContent = '✕';
+      closeBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (replyToastId === t.id) {
+          replyToastId = null;
+          bridge.setReplyMode(false);
+        }
+        bridge.dismissToast(t.id);
+      };
+      actions.appendChild(closeBtn);
+
+      topRow.appendChild(title);
+      topRow.appendChild(actions);
+
+      const body = document.createElement('div');
+      body.className = 'body';
+      body.textContent = t.body || 'Новое сообщение';
+
+      content.appendChild(topRow);
+      content.appendChild(body);
+      main.appendChild(av);
+      main.appendChild(content);
+      card.appendChild(main);
+
+      if (replyToastId === t.id) {
+        const rRow = document.createElement('div');
+        rRow.className = 'reply-row';
+        rRow.onclick = (e) => e.stopPropagation();
+
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'reply-input';
+        inp.placeholder = 'Быстрый ответ...';
+        inp.onkeydown = (e) => {
+          if (e.key === 'Enter' && inp.value.trim()) {
+            const val = inp.value.trim();
+            replyToastId = null;
+            bridge.setReplyMode(false);
+            bridge.sendQuickReply(t.id, t.chatId, val);
+          } else if (e.key === 'Escape') {
+            replyToastId = null;
+            bridge.setReplyMode(false);
+            render();
+          }
+        };
+
+        const sendBtn = document.createElement('button');
+        sendBtn.type = 'button';
+        sendBtn.className = 'reply-send';
+        sendBtn.textContent = '➤';
+        sendBtn.onclick = () => {
+          if (!inp.value.trim()) return;
+          const val = inp.value.trim();
+          replyToastId = null;
+          bridge.setReplyMode(false);
+          bridge.sendQuickReply(t.id, t.chatId, val);
+        };
+
+        rRow.appendChild(inp);
+        rRow.appendChild(sendBtn);
+        card.appendChild(rRow);
+        setTimeout(() => inp.focus(), 30);
+      }
+
+      stackEl.appendChild(card);
+    });
+
+    if (list.length > 1) {
+      const hideAll = document.createElement('button');
+      hideAll.type = 'button';
+      hideAll.className = 'hide-all';
+      hideAll.textContent = 'Скрыть все';
+      hideAll.onclick = () => {
+        replyToastId = null;
+        bridge.setReplyMode(false);
+        bridge.dismissAll();
+      };
+      stackEl.appendChild(hideAll);
+    }
+  }
+
+  bridge.onUpdate((next) => {
+    state = next || { toasts: [], theme: {} };
+    if (replyToastId && !(state.toasts || []).some((x) => x.id === replyToastId)) {
+      replyToastId = null;
+      bridge.setReplyMode(false);
+    }
+    render();
+  });
+</script>
+</body>
+</html>

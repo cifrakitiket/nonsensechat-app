@@ -526,6 +526,11 @@ export const SettingsAndEngineModal: React.FC<{ visible: boolean; initialTab?: '
     logout,
     showToast,
     showDialog,
+    customToastEnabled,
+    setCustomToastEnabled,
+    toastPosition,
+    setToastPosition,
+    sendTestNotification,
   } = useApp();
 
   const [tab, setTab] = useState<'profile' | 'pc' | 'ai' | 'privacy'>(initialTab);
@@ -612,6 +617,32 @@ export const SettingsAndEngineModal: React.FC<{ visible: boolean; initialTab?: '
                 <span>Отправка по Enter (выкл — по Ctrl+Enter)</span>
                 <input type="checkbox" checked={enterToSend} onChange={(e) => setEnterToSend(e.target.checked)} />
               </label>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 10, borderRadius: 10, background: 'rgba(255,255,255,0.04)' }}>
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: appTheme.text, fontSize: 13 }}>
+                  <span>🔔 Кастомные уведомления в стиле Telegram поверх всех окон</span>
+                  <input type="checkbox" checked={customToastEnabled} onChange={(e) => setCustomToastEnabled(e.target.checked)} />
+                </label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {customToastEnabled && (
+                    <select
+                      value={toastPosition}
+                      onChange={(e) => setToastPosition(e.target.value as 'bottom-right' | 'top-right')}
+                      style={{ flex: 1, padding: '6px 9px', borderRadius: 8, background: appTheme.glassInput, border: `1px solid ${appTheme.border}`, color: appTheme.text, fontSize: 12 }}
+                    >
+                      <option value="bottom-right">Позиция: Снизу справа</option>
+                      <option value="top-right">Позиция: Сверху справа</option>
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    onClick={sendTestNotification}
+                    style={{ marginLeft: customToastEnabled ? 0 : 'auto', padding: '6px 12px', borderRadius: 8, border: `1px solid ${appTheme.border}`, background: appTheme.accentSoft, color: appTheme.accent, fontWeight: 700, fontSize: 12, cursor: 'pointer' }}
+                  >
+                    Проверить уведомление 🔔
+                  </button>
+                </div>
+              </div>
             </>
           )}
 

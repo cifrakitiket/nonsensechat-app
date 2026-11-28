@@ -10,6 +10,12 @@ const desktopBridge = {
 
   // Notifications & Taskbar Badge
   notify: (data) => ipcRenderer.send('show-notification', data),
+  setToastConfig: (cfg) => ipcRenderer.send('set-toast-config', cfg),
+  onQuickReply: (cb) => {
+    const fn = (_e, payload) => cb(payload);
+    ipcRenderer.on('quick-reply-from-toast', fn);
+    return () => ipcRenderer.removeListener('quick-reply-from-toast', fn);
+  },
   setUnread: (count) => ipcRenderer.send('set-unread-count', Number(count) || 0),
   flashFrame: (flag) => ipcRenderer.send('flash-window', Boolean(flag)),
   isFocused: () => ipcRenderer.invoke('is-window-focused'),

@@ -62,9 +62,22 @@ let autoDndOnFullscreen = true;
 let firstMinimizeShown = false;
 let currentTheme = 'dark';
 let screenProtectionEnabled = false;
+let toastWindow = null;
+let activeToasts = [];
+let toastTimerInterval = null;
+let toastReplyActive = false;
+let toastHovered = false;
+let toastConfig = { customOverlay: true, position: 'bottom-right' };
 
 const PORT = 8787;
 const HOST = '127.0.0.1';
+
+const TOAST_THEMES = {
+  dark: { bg: '#17212b', hover: '#1d2936', fg: '#f5f5f5', sub: '#8b9eb0', accent: '#6ab3f3', input: '#242f3d' },
+  midnight: { bg: '#181820', hover: '#22222e', fg: '#f4f4f8', sub: '#8e8ea4', accent: '#a78bfa', input: '#23232f' },
+  'coffee-dark': { bg: '#1f1610', hover: '#281c15', fg: '#f8eee6', sub: '#a68c79', accent: '#e09f5a', input: '#2c1f17' },
+  moss: { bg: '#122019', hover: '#192b22', fg: '#edf7f1', sub: '#7ea892', accent: '#4ade80', input: '#1c2f25' }
+};
 
 // Themes synchronized with Telegram Desktop Minimalist UI
 const THEME_CONFIG = {
@@ -600,6 +613,14 @@ function createWindow() {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    if (toastTimerInterval) {
+      clearInterval(toastTimerInterval);
+      toastTimerInterval = null;
+    }
+    if (toastWindow && !toastWindow.isDestroyed()) {
+      try { toastWindow.destroy(); } catch (_) {}
+      toastWindow = null;
+    }
   });
 
   // Telegram Desktop Keyboard Shortcuts
@@ -724,6 +745,144 @@ function createTray() {
 // IPC Handlers: Window, Notifications, C++ Win32, Python Cache/Crypto/Pillow
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Custom Screen-Overlay Telegram Notifications
+// ---------------------------------------------------------------------------
+
+function getToastThemePalette() {
+  return TOAST_THEMES[currentTheme] || TOAST_THEMES.dark;
+}
+
+function ensureToastWindow() {
+  if (toastWindow && !toastWindow.isDestroyed()) return toastWindow;
+  toastWindow = new BrowserWindow({
+    width: 356,
+    height: 110,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    skipTaskbar: true,
+    show: false,
+    focusable: false,
+    hasShadow: false,
+    alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'toast-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: false,
+      backgroundThrottling: false
+    }
+  });
+  toastWindow.setAlwaysOnTop(true, 'screen-saver');
+  toastWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  toastWindow.loadFile(path.join(publicDir, 'tg-toast.html'));
+  toastWindow.webContents.on('did-finish-load', () => {
+    syncToastOverlay();
+  });
+  toastWindow.on('closed', () => {
+    toastWindow = null;
+  });
+  return toastWindow;
+}
+
+function syncToastOverlay() {
+  if (!toastWindow || toastWindow.isDestroyed()) return;
+  if (activeToasts.length === 0) {
+    toastReplyActive = false;
+    toastHovered = false;
+    try { toastWindow.setFocusable(false); } catch (_) {}
+    if (toastWindow.isVisible()) toastWindow.hide();
+    if (toastTimerInterval) {
+      clearInterval(toastTimerInterval);
+      toastTimerInterval = null;
+    }
+    return;
+  }
+
+  const width = 356;
+  const height = Math.max(
+    90,
+    activeToasts.length * 80 +
+      Math.max(0, activeToasts.length - 1) * 8 +
+      (activeToasts.length > 1 ? 30 : 0) +
+      (toastReplyActive ? 50 : 0) +
+      14
+  );
+
+  try {
+    const wa = screen.getPrimaryDisplay().workArea;
+    const x = wa.x + wa.width - width - 12;
+    const y =
+      toastConfig.position === 'top-right'
+        ? wa.y + 12
+        : wa.y + wa.height - height - 12;
+    toastWindow.setBounds({ x: Math.round(x), y: Math.round(y), width, height });
+    toastWindow.setAlwaysOnTop(true, 'screen-saver');
+    if (!toastWindow.isVisible()) {
+      toastWindow.showInactive();
+    }
+  } catch (_) {}
+
+  try {
+    toastWindow.webContents.send('toast-state', {
+      toasts: activeToasts.map((t) => ({
+        id: t.id,
+        title: t.title,
+        body: t.body,
+        chatId: t.chatId || '',
+        avatar: t.avatar || ''
+      })),
+      theme: getToastThemePalette()
+    });
+  } catch (_) {}
+}
+
+function startToastTicker() {
+  if (toastTimerInterval) return;
+  let lastTick = Date.now();
+  toastTimerInterval = setInterval(() => {
+    const now = Date.now();
+    const dt = now - lastTick;
+    lastTick = now;
+    if (toastHovered || toastReplyActive) return;
+    let changed = false;
+    const next = [];
+    for (const item of activeToasts) {
+      item.remainingMs -= dt;
+      if (item.remainingMs > 0) next.push(item);
+      else changed = true;
+    }
+    if (changed) {
+      activeToasts = next;
+      syncToastOverlay();
+    }
+  }, 250);
+}
+
+function pushCustomToast({ title, body, chatId, avatar }) {
+  ensureToastWindow();
+  const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const entry = {
+    id,
+    title: String(title || 'NonsenseChat'),
+    body: String(body || 'Новое сообщение'),
+    chatId: chatId ? String(chatId) : '',
+    avatar: avatar ? String(avatar) : '',
+    remainingMs: 5500
+  };
+  if (toastConfig.position === 'top-right') {
+    activeToasts = [entry, ...activeToasts].slice(0, 3);
+  } else {
+    activeToasts = [...activeToasts, entry].slice(-3);
+  }
+  startToastTicker();
+  syncToastOverlay();
+}
+
 ipcMain.on('theme-changed', (_event, themeName) => {
   if (!THEME_CONFIG[themeName]) return;
   currentTheme = themeName;
@@ -739,6 +898,7 @@ ipcMain.on('theme-changed', (_event, themeName) => {
       syncCppWindowChrome();
     } catch (_) {}
   }
+  syncToastOverlay();
   saveWindowState();
 });
 
@@ -760,16 +920,97 @@ ipcMain.handle('get-desktop-sources', async (_event, types) => {
   }
 });
 
+ipcMain.on('set-toast-config', (_event, cfg) => {
+  if (!cfg || typeof cfg !== 'object') return;
+  if (typeof cfg.customOverlay === 'boolean') toastConfig.customOverlay = cfg.customOverlay;
+  if (cfg.position === 'top-right' || cfg.position === 'bottom-right') toastConfig.position = cfg.position;
+  syncToastOverlay();
+});
+
+ipcMain.on('toast-click', (_event, data) => {
+  const id = data && data.id;
+  const chatId = data && data.chatId;
+  if (id) activeToasts = activeToasts.filter((t) => t.id !== id);
+  toastReplyActive = false;
+  syncToastOverlay();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+    mainWindow.flashFrame(false);
+    if (chatId) mainWindow.webContents.send('open-chat', chatId);
+  }
+});
+
+ipcMain.on('toast-dismiss', (_event, id) => {
+  activeToasts = activeToasts.filter((t) => t.id !== id);
+  if (activeToasts.length === 0) toastReplyActive = false;
+  syncToastOverlay();
+});
+
+ipcMain.on('toast-dismiss-all', () => {
+  activeToasts = [];
+  toastReplyActive = false;
+  syncToastOverlay();
+});
+
+ipcMain.on('toast-quick-reply', (_event, data) => {
+  const id = data && data.id;
+  const chatId = data && data.chatId;
+  const text = data && typeof data.text === 'string' ? data.text.trim() : '';
+  if (id) activeToasts = activeToasts.filter((t) => t.id !== id);
+  toastReplyActive = false;
+  if (toastWindow && !toastWindow.isDestroyed()) {
+    try { toastWindow.setFocusable(false); } catch (_) {}
+  }
+  syncToastOverlay();
+  if (chatId && text && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('quick-reply-from-toast', { chatId, text });
+  }
+});
+
+ipcMain.on('toast-reply-focus', (_event, active) => {
+  toastReplyActive = Boolean(active);
+  if (toastWindow && !toastWindow.isDestroyed()) {
+    try {
+      if (toastReplyActive) {
+        toastWindow.setFocusable(true);
+        toastWindow.focus();
+      } else {
+        toastWindow.setFocusable(false);
+      }
+    } catch (_) {}
+  }
+  syncToastOverlay();
+});
+
+ipcMain.on('toast-hover', (_event, hovered) => {
+  toastHovered = Boolean(hovered);
+});
+
 ipcMain.on('show-notification', (_event, data) => {
-  if (!Notification.isSupported() || notificationMuted) return;
-  if (autoDndOnFullscreen && systemDndBusy) return;
+  const isTest = typeof data === 'object' && Boolean(data.isTest);
+  if (!isTest && notificationMuted) return;
+  if (!isTest && autoDndOnFullscreen && systemDndBusy) return;
 
   const title = typeof data === 'string' ? data : (data.title || 'NonsenseChat');
   const body = typeof data === 'object' ? (data.body || '') : '';
   const chatId = typeof data === 'object' ? data.chatId : null;
+  const avatar = typeof data === 'object' ? (data.avatar || '') : '';
   const silent = typeof data === 'object' ? Boolean(data.silent) : false;
   const icon = fs.existsSync(iconPngPath) ? iconPngPath : undefined;
 
+  if (toastConfig.customOverlay) {
+    try {
+      pushCustomToast({ title, body, chatId, avatar });
+      if (!isTest && mainWindow && (!mainWindow.isFocused() || mainWindow.isMinimized())) {
+        mainWindow.flashFrame(true);
+      }
+    } catch (_) {}
+    return;
+  }
+
+  if (!Notification.isSupported()) return;
   try {
     const notification = new Notification({ title, body, icon, silent });
     notification.on('click', () => {
@@ -782,7 +1023,7 @@ ipcMain.on('show-notification', (_event, data) => {
       }
     });
     notification.show();
-    if (mainWindow && (!mainWindow.isFocused() || mainWindow.isMinimized())) {
+    if (!isTest && mainWindow && (!mainWindow.isFocused() || mainWindow.isMinimized())) {
       mainWindow.flashFrame(true);
     }
   } catch (_) {}
@@ -1039,16 +1280,25 @@ app.whenReady().then(() => {
   setTimeout(() => {
     createWindow();
     createTray();
+    setTimeout(() => ensureToastWindow(), 600);
   }, 250);
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   });
 });
 
 app.on('before-quit', () => {
   isQuitting = true;
   saveWindowState();
+  if (toastTimerInterval) {
+    clearInterval(toastTimerInterval);
+    toastTimerInterval = null;
+  }
+  if (toastWindow && !toastWindow.isDestroyed()) {
+    try { toastWindow.destroy(); } catch (_) {}
+    toastWindow = null;
+  }
   cppNative?.stop();
   pyEngine?.stop();
   if (serverInstance) {

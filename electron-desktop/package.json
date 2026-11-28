@@ -21,6 +21,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "toast-preload.js",
       "public/**/*",
       "server/**/*",
       "native/nc_win32.exe",

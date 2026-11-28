@@ -230,6 +230,11 @@ interface AppContextValue {
   grantPirozhkiToUser: (targetUid: string, amount: number) => Promise<void>;
   creatorAddFriendDirect: (uidOrNick: string) => Promise<ChatItem | null>;
   removeMyPrefix: () => Promise<void>;
+  customToastEnabled: boolean;
+  setCustomToastEnabled: (val: boolean) => void;
+  toastPosition: 'bottom-right' | 'top-right';
+  setToastPosition: (pos: 'bottom-right' | 'top-right') => void;
+  sendTestNotification: () => void;
 }
 
 const PREFS_STORAGE_KEY = 'nc_desktop_tg_prefs_v3';
@@ -291,6 +296,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [powerSaveMode, setPowerSaveModeState] = useState<boolean>(Boolean(initialPrefs.powerSaveMode));
   const [enterToSend, setEnterToSendState] = useState<boolean>(initialPrefs.enterToSend !== false);
   const [screenProtection, setScreenProtectionState] = useState<boolean>(Boolean(initialPrefs.screenProtection));
+  const [customToastEnabled, setCustomToastEnabled] = useState<boolean>(initialPrefs.customToastEnabled !== false);
+  const [toastPosition, setToastPosition] = useState<'bottom-right' | 'top-right'>(
+    initialPrefs.toastPosition === 'top-right' ? 'top-right' : 'bottom-right'
+  );
   const [isAfk, setIsAfk] = useState<boolean>(false);
   const [systemDndBusy, setSystemDndBusy] = useState<boolean>(false);
   const [quickTemplates, setQuickTemplates] = useState<QuickTemplateItem[]>(
@@ -342,10 +351,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const reqsInitializedRef = useRef<boolean>(false);
   const prevReqIdsRef = useRef<Set<string>>(new Set());
   const usersMapRef = useRef<Record<string, UserProfile>>({});
+  const meRef = useRef<UserProfile | null>(null);
+  const chatsRef = useRef<ChatItem[]>([]);
 
   useEffect(() => { mutedChatIdsRef.current = mutedChatIds; }, [mutedChatIds]);
   useEffect(() => { chatSoundTonesRef.current = chatSoundTones; }, [chatSoundTones]);
   useEffect(() => { usersMapRef.current = usersMap; }, [usersMap]);
+  useEffect(() => { meRef.current = me; }, [me]);
+  useEffect(() => { chatsRef.current = chats; }, [chats]);
 
   // Persist prefs locally
   useEffect(() => {
@@ -381,6 +394,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           installedEmojiPackIds,
           recentCustomEmojis,
           lastWheelSpinAt,
+          customToastEnabled,
+          toastPosition,
         })
       );
     } catch {}
@@ -390,7 +405,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     powerSaveMode, enterToSend, screenProtection, quickTemplates, chatSoundTones,
     hiddenVaultChatIds, vaultPasscode, savedAccounts, deviceSessionId, aiSettings, appLang,
     clearVoiceConfig, installedPackIds, installedEmojiPackIds, recentCustomEmojis, lastWheelSpinAt,
+    customToastEnabled, toastPosition,
   ]);
+
+  // Sync overlay notification settings with Electron main process
+  useEffect(() => {
+    desktopBridge.setToastConfig({ customOverlay: customToastEnabled, position: toastPosition });
+  }, [customToastEnabled, toastPosition]);
 
   // Sync theme to Electron + C++17 DWM Chrome
   useEffect(() => {
@@ -419,10 +440,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const offOpen = desktopBridge.onOpenChat((cid) => {
       if (cid) setActiveChatId(cid);
     });
+    const offReply = desktopBridge.onQuickReply(async ({ chatId, text }) => {
+      const curMe = meRef.current;
+      const clean = String(text || '').trim();
+      if (!curMe?.uid || !chatId || !clean) return;
+      const chatObj = chatsRef.current.find((c) => c.id === chatId);
+      const now = Date.now();
+      const payload: any = {
+        uid: curMe.uid,
+        author: chatObj?.type === 'channel' ? (chatObj.name || curMe.nick) : curMe.nick,
+        text: clean,
+        at: now,
+      };
+      if (curMe.prefix) {
+        payload.prefix = curMe.prefix;
+        payload.prefixStyle = curMe.prefixStyle || 'gold';
+        if (curMe.prefixSound) {
+          payload.prefixSound = curMe.prefixSound;
+          payload.prefixSoundName = curMe.prefixSoundName || '';
+        }
+      }
+      try {
+        await set(push(ref(rtdb, `messages/${chatId}`)), payload);
+        await update(ref(rtdb, `chats/${chatId}`), {
+          lastMsg: clean,
+          lastMsgAt: now,
+          lastMsgUid: curMe.uid,
+          lastMsgSilent: false,
+        });
+        setUnreadMap((prev) => (prev[chatId] ? { ...prev, [chatId]: 0 } : prev));
+      } catch {}
+    });
     return () => {
       offIdle();
       offDnd();
       offOpen();
+      offReply();
     };
   }, [authUser?.uid]);
 
@@ -571,17 +624,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const prevText = prevLastMsgTextRef.current[cid] || '';
           const hasNewMsg = msgAt > prevAt || (cleanBody !== '' && cleanBody !== prevText);
 
-          if (!isInitial && hasNewMsg && cid !== activeChatIdRef.current && raw.lastMsgUid !== uid) {
-            newUnreads[cid] = (newUnreads[cid] || 0) + 1;
+          if (!isInitial && hasNewMsg && raw.lastMsgUid !== uid) {
+            if (cid !== activeChatIdRef.current) {
+              newUnreads[cid] = (newUnreads[cid] || 0) + 1;
+            }
             const otherUid = raw.type === 'dm' ? members.find((m) => m !== uid) : undefined;
             const partner = otherUid ? usersMapRef.current[otherUid] : undefined;
             const title = partner?.nick || (otherUid ? raw[`${otherUid}_nick`] : '') || raw.name || 'Новое сообщение';
             const isMuted = mutedChatIdsRef.current.includes(cid);
             const isSilent = raw.lastMsgSilent === true;
+            const notifyAvatar = partner?.avatar || raw.avatar || '';
+            const notifyText = cleanBody.replace(/\[ce:[^\]]+\]/g, '✨');
             if (!isMuted && !isSilent) {
-              const tone = chatSoundTonesRef.current[cid] || 'default';
-              soundEngine.playMessageTone(tone);
-              desktopBridge.notify(title, cleanBody, cid, false);
+              desktopBridge.isFocused().then((focused) => {
+                if (cid !== activeChatIdRef.current || !focused) {
+                  const tone = chatSoundTonesRef.current[cid] || 'default';
+                  soundEngine.playMessageTone(tone);
+                  desktopBridge.notify(title, notifyText, cid, false, notifyAvatar);
+                }
+              });
             }
           }
 
@@ -637,8 +698,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (item.to === uid) {
           incoming.push(item);
           if (!isInitial && !prevReqIdsRef.current.has(rid)) {
-            const senderNick = usersMapRef.current[item.from]?.nick || item.fromNick || 'Пользователь';
-            desktopBridge.notify('Новая заявка в друзья', `${senderNick} хочет добавить вас в друзья`);
+            const senderObj = usersMapRef.current[item.from];
+            const senderNick = senderObj?.nick || item.fromNick || 'Пользователь';
+            desktopBridge.notify('Новая заявка в друзья', `${senderNick} хочет добавить вас в друзья`, '', false, senderObj?.avatar || '');
           }
           prevReqIdsRef.current.add(rid);
         } else if (item.from === uid) {
@@ -1388,6 +1450,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await update(ref(rtdb, `users/${me.uid}`), { prefixSound: soundUrl || '', prefixSoundName: soundName || '' });
   };
 
+  const sendTestNotification = () => {
+    const sampleChat = chats.find((c) => !archivedChatIds.includes(c.id)) || chats[0];
+    soundEngine.playMessageTone('default');
+    desktopBridge.notify(
+      me?.nick ? `${me.nick} · NonsenseChat` : 'NonsenseChat',
+      'Оверлейное уведомление поверх всех окон работает! Нажмите «Ответить», чтобы написать прямо отсюда.',
+      sampleChat?.id || '',
+      false,
+      me?.avatar || '',
+      true
+    );
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -1419,6 +1494,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         installedEmojiPackIds, toggleInstallEmojiPack, recentCustomEmojis, pushRecentCustomEmoji,
         customEmojiMap, lastWheelSpinAt, claimDailyWheelBonus, grantPirozhkiToUser,
         creatorAddFriendDirect, removeMyPrefix,
+        customToastEnabled, setCustomToastEnabled, toastPosition, setToastPosition, sendTestNotification,
       }}
     >
       {children}

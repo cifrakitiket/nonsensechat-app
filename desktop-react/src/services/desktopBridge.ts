@@ -11,12 +11,25 @@ export const desktopBridge = {
   setTheme(theme: string) {
     getApi()?.setTheme?.(theme);
   },
-  notify(title: string, body: string, chatId?: string, silent = false) {
+  notify(title: string, body: string, chatId?: string, silent = false, avatar = '', isTest = false) {
     const api = getApi();
     if (api?.notify) {
-      api.notify({ title, body, chatId, silent });
+      api.notify({ title, body, chatId, silent, avatar, isTest });
     } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && !silent) {
       new Notification(title, { body });
+    }
+  },
+  setToastConfig(cfg: { customOverlay?: boolean; position?: 'bottom-right' | 'top-right' }) {
+    getApi()?.setToastConfig?.(cfg);
+  },
+  onQuickReply(cb: (ev: { chatId: string; text: string }) => void): () => void {
+    return getApi()?.onQuickReply?.(cb) || (() => {});
+  },
+  async isFocused(): Promise<boolean> {
+    try {
+      return (await getApi()?.isFocused?.()) ?? document.hasFocus();
+    } catch {
+      return document.hasFocus();
     }
   },
   setUnread(count: number) {
