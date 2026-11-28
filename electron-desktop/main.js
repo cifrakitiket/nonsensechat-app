@@ -52,21 +52,14 @@ if (!gotTheLock) {
   process.exit(0);
 }
 
-// Chromium Full Hardware GPU Acceleration (Windows Direct3D 11 ANGLE + OOP-R + Zero-Copy)
+// Chromium Hardware GPU Acceleration (stable Direct3D hardware raster & canvas without zero-copy/nv12 swapchain glitches)
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
-app.commandLine.appendSwitch('use-gl', 'angle');
-app.commandLine.appendSwitch('use-angle', 'd3d11');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
-app.commandLine.appendSwitch('enable-zero-copy');
-app.commandLine.appendSwitch('enable-oop-rasterization');
 app.commandLine.appendSwitch('enable-accelerated-2d-canvas');
 app.commandLine.appendSwitch('enable-accelerated-video-decode');
-app.commandLine.appendSwitch('enable-accelerated-mjpeg-decode');
-app.commandLine.appendSwitch('enable-native-gpu-memory-buffers');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-app.commandLine.appendSwitch('enable-features', 'CanvasOopRasterization,PlatformHEVCDecoderSupport,AudioServiceOutOfProcess');
+app.commandLine.appendSwitch('enable-features', 'AudioServiceOutOfProcess');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
-app.commandLine.appendSwitch('disable-renderer-backgrounding');
 
 // Register custom URL schemes (nonsense:// & nonsensechat://)
 for (const scheme of ['nonsense', 'nonsensechat']) {
@@ -99,6 +92,7 @@ let toastTimerInterval = null;
 let toastReplyActive = false;
 let toastHovered = false;
 let toastConfig = { customOverlay: true, position: 'bottom-right' };
+let pendingNotificationOpen = null;
 
 const PORT = 8787;
 const HOST = '127.0.0.1';
@@ -709,6 +703,23 @@ function createWindow() {
     syncCppWindowChrome();
     const startLink = process.argv.find((arg) => arg.startsWith('nonsense://') || arg.startsWith('nonsensechat://'));
     if (startLink) handleDeepLink(startLink);
+    if (pendingNotificationOpen) {
+      const target = pendingNotificationOpen;
+      pendingNotificationOpen = null;
+      openTargetFromNotification(target.chatId, target.msgId);
+    }
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    try {
+      const logDir = app.getPath('userData');
+      fs.appendFileSync(path.join(logDir, 'main-error.log'), `[${new Date().toISOString()}] render-process-gone: ${JSON.stringify(details)}\n`);
+    } catch (_) {}
+    if (details && details.reason !== 'clean-exit' && mainWindow && !mainWindow.isDestroyed()) {
+      setTimeout(() => {
+        try { mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.reloadIgnoringCache(); } catch (_) {}
+      }, 250);
+    }
   });
 
   mainWindow.on('focus', () => {
@@ -1055,7 +1066,7 @@ function startToastTicker() {
   }, 250);
 }
 
-function pushCustomToast({ title, body, chatId, avatar }) {
+function pushCustomToast({ title, body, chatId, msgId, avatar }) {
   ensureToastWindow();
   const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const entry = {
@@ -1063,6 +1074,7 @@ function pushCustomToast({ title, body, chatId, avatar }) {
     title: String(title || 'NonsenseChat'),
     body: String(body || 'Новое сообщение'),
     chatId: chatId ? String(chatId) : '',
+    msgId: msgId ? String(msgId) : '',
     avatar: avatar ? String(avatar) : '',
     remainingMs: 5500
   };
@@ -1119,19 +1131,35 @@ ipcMain.on('set-toast-config', (_event, cfg) => {
   syncToastOverlay();
 });
 
+function openTargetFromNotification(chatId, msgId) {
+  const cleanChatId = chatId ? String(chatId) : '';
+  const cleanMsgId = msgId ? String(msgId) : '';
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (cleanChatId) pendingNotificationOpen = { chatId: cleanChatId, msgId: cleanMsgId };
+    if (typeof createWindow === 'function') createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  try { mainWindow.moveTop(); } catch (_) {}
+  mainWindow.focus();
+  mainWindow.flashFrame(false);
+  if (!cleanChatId) return;
+  if (mainWindow.webContents.isLoadingMainFrame()) {
+    pendingNotificationOpen = { chatId: cleanChatId, msgId: cleanMsgId };
+  } else {
+    mainWindow.webContents.send('open-chat', { chatId: cleanChatId, msgId: cleanMsgId });
+  }
+}
+
 ipcMain.on('toast-click', (_event, data) => {
   const id = data && data.id;
   const chatId = data && data.chatId;
+  const msgId = data && data.msgId;
   if (id) activeToasts = activeToasts.filter((t) => t.id !== id);
   toastReplyActive = false;
   syncToastOverlay();
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    if (!mainWindow.isVisible()) mainWindow.show();
-    mainWindow.focus();
-    mainWindow.flashFrame(false);
-    if (chatId) mainWindow.webContents.send('open-chat', chatId);
-  }
+  openTargetFromNotification(chatId, msgId);
 });
 
 ipcMain.on('toast-dismiss', (_event, id) => {
@@ -1188,13 +1216,14 @@ ipcMain.on('show-notification', (_event, data) => {
   const title = pinLocked && !isTest ? 'NonsenseChat' : typeof data === 'string' ? data : (data.title || 'NonsenseChat');
   const body = pinLocked && !isTest ? 'Новое сообщение (скрыто)' : typeof data === 'object' ? (data.body || '') : '';
   const chatId = pinLocked && !isTest ? null : typeof data === 'object' ? data.chatId : null;
+  const msgId = pinLocked && !isTest ? null : typeof data === 'object' ? (data.msgId || '') : '';
   const avatar = pinLocked && !isTest ? '' : typeof data === 'object' ? (data.avatar || '') : '';
   const silent = typeof data === 'object' ? Boolean(data.silent) : false;
   const icon = fs.existsSync(iconPngPath) ? iconPngPath : undefined;
 
   if (toastConfig.customOverlay) {
     try {
-      pushCustomToast({ title, body, chatId, avatar });
+      pushCustomToast({ title, body, chatId, msgId, avatar });
       if (!isTest && mainWindow && (!mainWindow.isFocused() || mainWindow.isMinimized())) {
         mainWindow.flashFrame(true);
       }
@@ -1206,13 +1235,7 @@ ipcMain.on('show-notification', (_event, data) => {
   try {
     const notification = new Notification({ title, body, icon, silent });
     notification.on('click', () => {
-      if (mainWindow) {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        if (!mainWindow.isVisible()) mainWindow.show();
-        mainWindow.focus();
-        mainWindow.flashFrame(false);
-        if (chatId) mainWindow.webContents.send('open-chat', chatId);
-      }
+      openTargetFromNotification(chatId, msgId);
     });
     notification.show();
     if (!isTest && mainWindow && (!mainWindow.isFocused() || mainWindow.isMinimized())) {

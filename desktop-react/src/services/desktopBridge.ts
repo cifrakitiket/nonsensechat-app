@@ -11,10 +11,10 @@ export const desktopBridge = {
   setTheme(theme: string) {
     getApi()?.setTheme?.(theme);
   },
-  notify(title: string, body: string, chatId?: string, silent = false, avatar = '', isTest = false) {
+  notify(title: string, body: string, chatId?: string, silent = false, avatar = '', isTest = false, msgId = '') {
     const api = getApi();
     if (api?.notify) {
-      api.notify({ title, body, chatId, silent, avatar, isTest });
+      api.notify({ title, body, chatId, msgId, silent, avatar, isTest });
     } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && !silent) {
       new Notification(title, { body });
     }
@@ -201,7 +201,7 @@ export const desktopBridge = {
     if (api?.openExternal) api.openExternal(url);
     else window.open(url, '_blank', 'noopener');
   },
-  onOpenChat(cb: (chatId: string) => void): () => void {
+  onOpenChat(cb: (payload: string | { chatId?: string; msgId?: string }) => void): () => void {
     return getApi()?.onOpenChat?.(cb) || (() => {});
   },
   onShortcut(cb: (ev: { action: string }) => void): () => void {

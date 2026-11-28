@@ -61,7 +61,6 @@ button, input, textarea, select {
   flex-direction: column;
   position: relative;
   overflow: hidden;
-  transform: translateZ(0);
 }
 .nc-workspace-row {
   flex: 1;
@@ -71,16 +70,29 @@ button, input, textarea, select {
   position: relative;
 }
 
-/* GPU-composited offscreen skipping for ultra-fast typing & 120fps scroll */
+/* Safe hardware-friendly scroll container & style isolation without layer trapping */
 .tg-gpu-scroll {
   overflow-y: auto;
-  will-change: scroll-position;
-  transform: translateZ(0);
 }
 .tg-msg-row {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 62px;
-  contain: layout style;
+  contain: style;
+}
+.tg-emoji-docked-wrap {
+  width: 348px;
+  height: 100%;
+  flex-shrink: 0;
+  display: flex;
+}
+@media (max-width: 1039px) {
+  .tg-emoji-docked-wrap {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(352px, 92vw);
+    z-index: 420;
+    box-shadow: -10px 0 32px rgba(0, 0, 0, 0.5);
+  }
 }
 
 /* Hover transitions in TDesktop style */

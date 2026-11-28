@@ -23,7 +23,7 @@ import { CustomFolder, FolderFilterKey, MessageItem, UserProfile } from '@/types
 import { desktopBridge } from '@/services/desktopBridge';
 
 const DesktopShell: React.FC = () => {
-  const { authUser, loadingAuth, appTheme, chats, archivedChatIds, customFolders, activeChatId, setActiveChatId, usersMap, me, toastState, dialogState, dismissDialog } = useApp();
+  const { authUser, loadingAuth, appTheme, chats, archivedChatIds, customFolders, activeChatId, setActiveChatId, pendingJumpTarget, navigateToMessage, isLockedByPin, usersMap, me, toastState, dialogState, dismissDialog } = useApp();
 
   const [activeFolder, setActiveFolder] = useState<FolderFilterKey>('all');
   const [activeNavSection, setActiveNavSection] = useState<'chats' | 'calls'>('chats');
@@ -50,6 +50,20 @@ const DesktopShell: React.FC = () => {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // Ensure clicking a notification / jump target switches away from Calls or overlays straight into the target chat
+  useEffect(() => {
+    if (!pendingJumpTarget || isLockedByPin) return;
+    setActiveNavSection('chats');
+    setShowGlobalSearch(false);
+    setShowNewChat(false);
+    setShowStore(false);
+    setShowCreateStory(false);
+    setSettingsTab(null);
+    setProfileTarget(null);
+    setLightboxUrl('');
+    if (rightDrawerMode === 'comments') setRightDrawerMode(null);
+  }, [pendingJumpTarget, isLockedByPin]);
 
   useEffect(() => {
     const offShortcut = desktopBridge.onShortcut((ev) => {
@@ -196,11 +210,15 @@ const DesktopShell: React.FC = () => {
 
       {toastState && (
         <div
+          onClick={() => {
+            if (toastState.chatId) navigateToMessage(toastState.chatId, toastState.msgId);
+          }}
           style={{
             position: 'fixed', top: 42, right: 18, zIndex: 1800, maxWidth: 320,
             background: appTheme.glassStrong,
             border: `1px solid ${toastState.type === 'error' ? '#ef4444' : toastState.type === 'success' ? appTheme.accent : appTheme.border}`,
             borderRadius: 12, padding: '9px 13px', boxShadow: '0 8px 28px rgba(0,0,0,0.42)',
+            cursor: toastState.chatId ? 'pointer' : 'default',
           }}
         >
           <div style={{ color: appTheme.text, fontWeight: 600, fontSize: 13 }}>{toastState.title}</div>

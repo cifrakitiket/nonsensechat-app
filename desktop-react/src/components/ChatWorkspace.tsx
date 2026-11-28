@@ -45,7 +45,7 @@ import {
 } from '@/utils/formatters';
 import { applyMarkdownFormat, FormatAction } from '@/utils/markdownFormat';
 import { evalInlineMath } from '@/utils/inlineCalc';
-import { SpecialBadges } from './AvatarView';
+import { FramedAvatar, SpecialBadges } from './AvatarView';
 import { ChatFeedActions, ChatMessagesFeed } from './ChatMessagesFeed';
 import { EmojiStickerDrawer } from './EmojiStickerDrawer';
 import { StickerPackPreviewModal } from './StickerPackPreviewModal';
@@ -91,6 +91,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     drafts,
     setDraft,
     setActiveChatId,
+    pendingJumpTarget,
+    clearPendingJumpTarget,
     quickTemplates,
     recentCustomEmojis,
     customEmojiMap,
@@ -131,6 +133,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [activeTopicId, setActiveTopicId] = useState('all');
 
   const [showEmojiDrawer, setShowEmojiDrawer] = useState(false);
+  const [emojiDrawerDocked, setEmojiDrawerDocked] = useState<boolean>(() => {
+    try { return localStorage.getItem('nc_emoji_docked') === '1'; } catch { return false; }
+  });
+  const toggleEmojiDock = () => {
+    setEmojiDrawerDocked((prev) => {
+      const next = !prev;
+      try { localStorage.setItem('nc_emoji_docked', next ? '1' : '0'); } catch {}
+      return next;
+    });
+  };
   const [attachMenu, setAttachMenu] = useState<{ x: number; y: number; anchorRect?: SmartAnchorRect } | null>(null);
   const [showAttachModal, setShowAttachModal] = useState(false);
   const [photoEditorUrl, setPhotoEditorUrl] = useState('');
@@ -195,6 +207,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const latestComposerRef = useRef<string>('');
   const lastTypingEmitRef = useRef<number>(0);
   const prevTextareaMetaRef = useRef<{ chatId: string; len: number; lines: number }>({ chatId: '', len: 0, lines: 1 });
+  const stampedViewsRef = useRef<Set<string>>(new Set());
   latestComposerRef.current = text;
 
   useEffect(() => {
@@ -277,6 +290,40 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     return () => clearInterval(iv);
   }, [chatId, scheduledMsgs]);
 
+  // Automatic Telegram-style view counting (batches missing views/${me.uid} when chat is open & visible)
+  useEffect(() => {
+    if (!chatId || !me?.uid || messages.length === 0) return;
+    const stampVisible = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      const patch: Record<string, any> = {};
+      let count = 0;
+      for (const m of messages) {
+        if (!m?.id) continue;
+        if (m.views && m.views[me.uid]) {
+          stampedViewsRef.current.add(`${chatId}:${m.id}`);
+          continue;
+        }
+        const key = `${chatId}:${m.id}`;
+        if (stampedViewsRef.current.has(key)) continue;
+        stampedViewsRef.current.add(key);
+        patch[`${m.id}/views/${me.uid}`] = now;
+        count++;
+        if (count >= 45) break;
+      }
+      if (count > 0) {
+        update(ref(rtdb, `messages/${chatId}`), patch).catch(() => {});
+      }
+    };
+    stampVisible();
+    window.addEventListener('focus', stampVisible);
+    document.addEventListener('visibilitychange', stampVisible);
+    return () => {
+      window.removeEventListener('focus', stampVisible);
+      document.removeEventListener('visibilitychange', stampVisible);
+    };
+  }, [chatId, messages, me?.uid]);
+
   // Capture ScrollTopState coalesced per frame so scrolling stays 120fps without redundant state writes
   const captureFeedAnchor = useCallback(() => {
     if (scrollRafRef.current) return;
@@ -352,13 +399,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   }, [messages.length, chatId]);
 
   const jumpToMessage = (targetId: string) => {
-    const el = document.getElementById(`msg_${targetId}`);
-    if (!el) return showToast('Сообщение за пределами загруженной истории', undefined, 'info');
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setHighlightMsgId(targetId);
-    setTimeout(() => {
-      setHighlightMsgId((cur) => (cur === targetId ? '' : cur));
-    }, 1650);
+    const found = messages.find((m) => m.id === targetId);
+    if (!found) return showToast('Сообщение не найдено в истории', undefined, 'info');
+    if (found.topicId && activeTopicId !== 'all' && found.topicId !== activeTopicId) {
+      setActiveTopicId(found.topicId);
+    }
+    if (searchQuery) setSearchQuery('');
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`msg_${targetId}`);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightMsgId(targetId);
+      setTimeout(() => {
+        setHighlightMsgId((cur) => (cur === targetId ? '' : cur));
+      }, 1750);
+    });
   };
 
   const pinnedList = useMemo(() => {
@@ -380,6 +435,55 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       return true;
     });
   }, [messages, me?.uid, chat?.autoDeleteMs, chat?.topicsEnabled, activeTopicId, searchOpen, searchQuery]);
+
+  // Guaranteed scroll + highlight jump when opened from OS notification, toast overlay, or FTS5 search
+  useEffect(() => {
+    if (!pendingJumpTarget || pendingJumpTarget.chatId !== chatId || messages.length === 0) return;
+    const desiredId = pendingJumpTarget.msgId || '';
+    let resolvedId = desiredId;
+    if (desiredId) {
+      const targetMsg = messages.find((m) => m.id === desiredId);
+      if (targetMsg) {
+        if (targetMsg.topicId && activeTopicId !== 'all' && targetMsg.topicId !== activeTopicId) {
+          setActiveTopicId(targetMsg.topicId);
+          return;
+        }
+        if (searchQuery) {
+          setSearchQuery('');
+          return;
+        }
+      }
+    } else if (visibleMessages.length > 0) {
+      resolvedId = visibleMessages[visibleMessages.length - 1].id;
+    }
+
+    if (!resolvedId) return;
+    const nonce = pendingJumpTarget.nonce;
+    let cancelled = false;
+    let attempts = 0;
+    const tryScroll = () => {
+      if (cancelled) return;
+      const el = document.getElementById(`msg_${resolvedId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightMsgId(resolvedId);
+        clearPendingJumpTarget(nonce);
+        setTimeout(() => {
+          setHighlightMsgId((cur) => (cur === resolvedId ? '' : cur));
+        }, 1850);
+      } else if (attempts < 12) {
+        attempts++;
+        setTimeout(tryScroll, 55);
+      } else {
+        clearPendingJumpTarget(nonce);
+      }
+    };
+    const raf = requestAnimationFrame(tryScroll);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+    };
+  }, [pendingJumpTarget, chatId, messages, visibleMessages, activeTopicId, searchQuery]);
 
   const emitTyping = (mode: 'typing' | 'recording' | null) => {
     if (!chatId || !me?.uid) return;
@@ -509,9 +613,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   };
 
   const pushChatMessage = async (payload: any, previewText: string, silent = false) => {
-    await set(push(ref(rtdb, `messages/${chatId}`)), payload);
+    const msgRef = push(ref(rtdb, `messages/${chatId}`));
+    const now = Date.now();
+    const enriched = me?.uid
+      ? { ...payload, views: { ...(payload.views || {}), [me.uid]: now } }
+      : payload;
+    await set(msgRef, enriched);
     await update(ref(rtdb, `chats/${chatId}`), {
-      lastMsg: previewText, lastMsgAt: Date.now(), lastMsgUid: me?.uid || '', lastMsgSilent: silent,
+      lastMsg: previewText, lastMsgAt: now, lastMsgId: msgRef.key || '', lastMsgUid: me?.uid || '', lastMsgSilent: silent,
     });
   };
 
@@ -777,9 +886,46 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     onOpenExternal: (u) => desktopBridge.openExternal(u),
     onToggleReaction: toggleReaction,
     onOpenComments: (m) => onChangeRightDrawer('comments', m),
+    onOpenViewers: (m) => setReactionsDetailMsg(m),
+  };
+
+  const insertComposerString = (snippet: string, wrapSpace = false) => {
+    const ta = inputRef.current;
+    const raw = latestComposerRef.current || '';
+    const s = ta ? (ta.selectionStart ?? raw.length) : raw.length;
+    const end = ta ? (ta.selectionEnd ?? raw.length) : raw.length;
+    const prefixPad = wrapSpace && s > 0 && raw[s - 1] !== ' ' && raw[s - 1] !== '\n' ? ' ' : '';
+    const suffixPad = wrapSpace ? ' ' : '';
+    const piece = `${prefixPad}${snippet}${suffixPad}`;
+    const nextVal = raw.slice(0, s) + piece + raw.slice(end);
+    handleTextChange(nextVal);
+    requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        const caret = s + piece.length;
+        inputRef.current.setSelectionRange(caret, caret);
+      }
+    });
+  };
+
+  const handleEmojiBackspace = () => {
+    const raw = latestComposerRef.current || '';
+    if (!raw) return;
+    const ta = inputRef.current;
+    const s = ta ? (ta.selectionStart ?? raw.length) : raw.length;
+    const end = ta ? (ta.selectionEnd ?? raw.length) : raw.length;
+    if (end > s) {
+      handleTextChange(raw.slice(0, s) + raw.slice(end));
+      return;
+    }
+    const before = Array.from(raw.slice(0, s));
+    before.pop();
+    const next = before.join('') + raw.slice(s);
+    handleTextChange(next);
   };
 
   return (
+    <div style={{ flex: 1, minWidth: 0, display: 'flex', height: '100%', overflow: 'hidden', position: 'relative' }}>
     <div
       className={chatWallpaper !== 'none' ? `wp-${chatWallpaper}` : ''}
       onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
@@ -901,7 +1047,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         <div
           onClick={() => {
             const target = pinnedList[activePinIdx % pinnedList.length];
-            document.getElementById(`msg_${target?.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            if (target?.id) jumpToMessage(target.id);
             setActivePinIdx((i) => (i + 1) % pinnedList.length);
           }}
           style={{
@@ -1339,13 +1485,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </button>
         )}
 
-        {showEmojiDrawer && (
+        {showEmojiDrawer && !emojiDrawerDocked && (
           <div style={{ position: 'absolute', bottom: 54, right: 12, zIndex: 500 }}>
             <EmojiStickerDrawer
+              docked={false}
+              onToggleDock={toggleEmojiDock}
               onClose={() => setShowEmojiDrawer(false)}
-              onSelectEmoji={(em) => handleTextChange(text + em)}
-              onBackspace={() => handleTextChange(text.slice(0, -1))}
-              onSelectCustomEmoji={(tok) => handleTextChange(`${text}${text && !text.endsWith(' ') ? ' ' : ''}${tok} `)}
+              onSelectEmoji={(em) => insertComposerString(em, false)}
+              onBackspace={handleEmojiBackspace}
+              onSelectCustomEmoji={(tok) => insertComposerString(tok, true)}
               onSelectSticker={async (url, emoji) => {
                 if (!me) return;
                 setShowEmojiDrawer(false);
@@ -1356,6 +1504,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 setShowEmojiDrawer(false);
                 await pushChatMessage({ ...buildBasePayload(), type: 'gif', photoUrl: gifUrl, text: '' }, 'GIF');
               }}
+              onPreviewSticker={(url) => setPreviewStickerUrl(url)}
             />
           </div>
         )}
@@ -1412,6 +1561,111 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </>
           ) : undefined
         }
+        footer={
+          msgCtxMenu ? (() => {
+            const m = msgCtxMenu.msg;
+            const reactors: Array<{ uid: string; em: string; ceUri?: string }> = [];
+            Object.entries(m.reactions || {}).forEach(([em, uMap]) => {
+              const ce = em.match(/^ce~([^~]+)~([^~]+)$/);
+              const ceUri = ce ? customEmojiMap[`${ce[1]}:${ce[2]}`] : '';
+              Object.keys(uMap || {}).forEach((uid) => {
+                reactors.push({ uid, em, ceUri });
+              });
+            });
+            const rawViewerUids = Object.keys(m.views || {});
+            const viewerUids = rawViewerUids.filter((uid) => uid !== m.uid || chat.type === 'channel');
+            const viewCount = Math.max(
+              chat.type === 'channel' ? 1 : 0,
+              rawViewerUids.length,
+              typeof m.viewsCount === 'number' ? m.viewsCount : 0
+            );
+
+            // Telegram Desktop single-reactor footer row (emoji + Name + right-aligned circular Avatar)
+            if (reactors.length === 1 && viewerUids.length <= 1) {
+              const r = reactors[0];
+              const u = usersMap[r.uid];
+              const label = u?.nick || 'Пользователь';
+              return (
+                <button
+                  type="button"
+                  className="tg-ctx-row"
+                  onClick={() => { setReactionsDetailMsg(m); setMsgCtxMenu(null); }}
+                  style={{ color: appTheme.text, justifyContent: 'space-between', padding: '5px 8px' }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    {r.ceUri ? (
+                      <img src={r.ceUri} alt="" style={{ width: 17, height: 17, borderRadius: 4, flexShrink: 0 }} />
+                    ) : (
+                      <span style={{ fontSize: 15, lineHeight: 1, flexShrink: 0 }}>{r.em}</span>
+                    )}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13 }}>
+                      {label}
+                    </span>
+                  </span>
+                  <FramedAvatar uri={u?.avatar} name={label} size={22} />
+                </button>
+              );
+            }
+
+            // Single viewer in group/DM with no reactions -> Eye/Check + Name + Avatar
+            if (reactors.length === 0 && viewerUids.length === 1 && chat.type !== 'channel') {
+              const vUid = viewerUids[0];
+              const u = usersMap[vUid];
+              const label = u?.nick || 'Просмотрено';
+              return (
+                <button
+                  type="button"
+                  className="tg-ctx-row"
+                  onClick={() => { setReactionsDetailMsg(m); setMsgCtxMenu(null); }}
+                  style={{ color: appTheme.text, justifyContent: 'space-between', padding: '5px 8px' }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    <Eye size={14} color={appTheme.accent} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                      {label}
+                    </span>
+                  </span>
+                  <FramedAvatar uri={u?.avatar} name={label} size={22} />
+                </button>
+              );
+            }
+
+            // Multi-viewer / multi-reactor compact Telegram footer with stacked avatars
+            const previewUids = Array.from(
+              new Set([
+                ...reactors.map((r) => r.uid),
+                ...viewerUids,
+              ])
+            ).slice(0, 3);
+            const labelParts: string[] = [];
+            if (reactors.length > 0) labelParts.push(`${reactors.length} реакц.`);
+            const shownViews = chat.type === 'channel' ? viewCount : Math.max(viewerUids.length, rawViewerUids.length);
+            labelParts.push(`${shownViews} просм.`);
+
+            return (
+              <button
+                type="button"
+                className="tg-ctx-row"
+                onClick={() => { setReactionsDetailMsg(m); setMsgCtxMenu(null); }}
+                style={{ color: appTheme.text, justifyContent: 'space-between', padding: '5px 8px' }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, color: appTheme.text }}>
+                  <Eye size={14} color={appTheme.accent} />
+                  <span>{labelParts.join(' · ')}</span>
+                </span>
+                {previewUids.length > 0 && (
+                  <span style={{ display: 'flex', alignItems: 'center' }}>
+                    {previewUids.map((uid, idx) => (
+                      <span key={uid} style={{ marginLeft: idx > 0 ? -7 : 0, borderRadius: '50%', boxShadow: '0 0 0 1.5px rgba(23,33,43,0.9)' }}>
+                        <FramedAvatar uri={usersMap[uid]?.avatar} name={usersMap[uid]?.nick || 'U'} size={20} />
+                      </span>
+                    ))}
+                  </span>
+                )}
+              </button>
+            );
+          })() : undefined
+        }
       >
         {msgCtxMenu && (
           <>
@@ -1433,9 +1687,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </button>
             <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setSelectionMode(true); setSelectedIds([msgCtxMenu.msg.id]); setMsgCtxMenu(null); }}>
               <CheckSquare size={15} /> Выбрать
-            </button>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setReactionsDetailMsg(msgCtxMenu.msg); setMsgCtxMenu(null); }}>
-              <Eye size={15} /> Просмотры
             </button>
             <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { desktopBridge.copyText(decodeMsgText(msgCtxMenu.msg.text)); showToast('Скопировано', undefined, 'info'); setMsgCtxMenu(null); }}>
               <Copy size={15} /> Копировать
@@ -1658,9 +1909,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     type="button"
                     key={c.id}
                     onClick={async () => {
-                      await set(push(ref(rtdb, `messages/${c.id}`)), {
+                      const fRef = push(ref(rtdb, `messages/${c.id}`));
+                      await set(fRef, {
                         ...forwardMsg, id: undefined, uid: me!.uid, author: me!.nick, at: Date.now(),
+                        views: { [me!.uid]: Date.now() },
                         forwardedFrom: { author: forwardMsg.author || 'Пользователь', hideAuthor: hideFwdAuthor },
+                      });
+                      await update(ref(rtdb, `chats/${c.id}`), {
+                        lastMsg: stripMarkdownPreview(forwardMsg.text) || 'Переслано',
+                        lastMsgAt: Date.now(),
+                        lastMsgId: fRef.key || '',
+                        lastMsgUid: me!.uid,
                       });
                       setForwardMsg(null);
                       setActiveChatId(c.id);
@@ -1679,13 +1938,90 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       {reactionsDetailMsg && (
         <div onClick={() => setReactionsDetailMsg(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 1300, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <div onClick={(e) => e.stopPropagation()} style={{ width: 320, background: appTheme.glassStrong, borderRadius: 16, padding: 16, border: `1px solid ${appTheme.border}` }}>
-            <div style={{ color: appTheme.text, fontWeight: 700, marginBottom: 8 }}>Просмотры: {Object.keys(reactionsDetailMsg.views || {}).length}</div>
-            {Object.entries(reactionsDetailMsg.reactions || {}).map(([em, uMap]) => (
-              <div key={em} style={{ color: appTheme.text, fontSize: 12.5, marginBottom: 4 }}>
-                {em}: {Object.keys(uMap || {}).map((u) => usersMap[u]?.nick || u).join(', ')}
+          <div onClick={(e) => e.stopPropagation()} style={{ width: 356, maxHeight: '72vh', overflowY: 'auto', background: appTheme.glassStrong, borderRadius: 16, padding: 16, border: `1px solid ${appTheme.border}`, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ color: appTheme.text, fontWeight: 700, fontSize: 15 }}>Просмотры и реакции</span>
+              <button type="button" onClick={() => setReactionsDetailMsg(null)} style={{ background: 'transparent', border: 'none', color: appTheme.textSub, cursor: 'pointer' }}>
+                <X size={16} />
+              </button>
+            </div>
+
+            {Object.keys(reactionsDetailMsg.reactions || {}).length > 0 && (
+              <div>
+                <div style={{ color: appTheme.textSub, fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
+                  Реакции
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {Object.entries(reactionsDetailMsg.reactions || {}).flatMap(([em, uMap]) => {
+                    const ce = em.match(/^ce~([^~]+)~([^~]+)$/);
+                    const ceUri = ce ? customEmojiMap[`${ce[1]}:${ce[2]}`] : '';
+                    return Object.keys(uMap || {}).map((u) => {
+                      const usr = usersMap[u];
+                      const nick = usr?.nick || u;
+                      return (
+                        <button
+                          type="button"
+                          key={`${em}_${u}`}
+                          onClick={() => { if (usr) onOpenUserProfile(usr); setReactionsDetailMsg(null); }}
+                          className="tg-ctx-row"
+                          style={{ color: appTheme.text, justifyContent: 'space-between', padding: '5px 8px' }}
+                        >
+                          <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <FramedAvatar uri={usr?.avatar} name={nick} size={26} />
+                            <span style={{ fontSize: 13, fontWeight: 500 }}>{nick}</span>
+                          </span>
+                          {ceUri ? <img src={ceUri} alt="" style={{ width: 18, height: 18, borderRadius: 4 }} /> : <span style={{ fontSize: 16 }}>{em}</span>}
+                        </button>
+                      );
+                    });
+                  })}
+                </div>
               </div>
-            ))}
+            )}
+
+            <div>
+              {(() => {
+                const viewsObj = reactionsDetailMsg.views || {};
+                const allViewerUids = Object.keys(viewsObj);
+                const listUids = chat.type === 'channel' ? allViewerUids : allViewerUids.filter((u) => u !== reactionsDetailMsg.uid);
+                const shownUids = listUids.length > 0 ? listUids : allViewerUids;
+                return (
+                  <>
+                    <div style={{ color: appTheme.textSub, fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
+                      Просмотрели ({shownUids.length})
+                    </div>
+                    {shownUids.length === 0 ? (
+                      <div style={{ color: appTheme.textSub, fontSize: 12.5, padding: '6px 4px' }}>Пока нет данных о просмотрах</div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        {shownUids.map((u) => {
+                          const usr = usersMap[u];
+                          const nick = usr?.nick || 'Пользователь';
+                          const seenAt = typeof viewsObj[u] === 'number' ? Number(viewsObj[u]) : 0;
+                          return (
+                            <button
+                              type="button"
+                              key={u}
+                              onClick={() => { if (usr) onOpenUserProfile(usr); setReactionsDetailMsg(null); }}
+                              className="tg-ctx-row"
+                              style={{ color: appTheme.text, justifyContent: 'space-between', padding: '5px 8px' }}
+                            >
+                              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                <FramedAvatar uri={usr?.avatar} name={nick} size={26} />
+                                <span style={{ fontSize: 13 }}>{nick}</span>
+                              </span>
+                              {seenAt > 0 && (
+                                <span style={{ color: appTheme.textSub, fontSize: 11.5 }}>{formatTime(seenAt)}</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
           </div>
         </div>
       )}
@@ -1703,6 +2039,28 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </div>
         </div>
       )}
+    </div>
+    {showEmojiDrawer && emojiDrawerDocked && (
+      <div className="tg-emoji-docked-wrap">
+        <EmojiStickerDrawer
+          docked
+          onToggleDock={toggleEmojiDock}
+          onClose={() => setShowEmojiDrawer(false)}
+          onSelectEmoji={(em) => insertComposerString(em, false)}
+          onBackspace={handleEmojiBackspace}
+          onSelectCustomEmoji={(tok) => insertComposerString(tok, true)}
+          onSelectSticker={async (url, emoji) => {
+            if (!me) return;
+            await pushChatMessage({ ...buildBasePayload(), type: 'sticker', stickerUrl: url, text: emoji || '✨ Стикер' }, 'Стикер');
+          }}
+          onSelectGif={async (gifUrl) => {
+            if (!me) return;
+            await pushChatMessage({ ...buildBasePayload(), type: 'gif', photoUrl: gifUrl, text: '' }, 'GIF');
+          }}
+          onPreviewSticker={(url) => setPreviewStickerUrl(url)}
+        />
+      </div>
+    )}
     </div>
   );
 };

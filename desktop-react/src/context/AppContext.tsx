@@ -7,7 +7,7 @@ import {
   sendPasswordResetEmail,
   signOut,
 } from 'firebase/auth';
-import { ref, onValue, get, set, update, push, remove } from 'firebase/database';
+import { ref, onValue, get, set, update, push, remove, query, limitToLast } from 'firebase/database';
 import { auth, rtdb } from '@/services/firebase';
 import { CREATOR_UID } from '@/constants/catalogs';
 import { LIQUID_THEMES, LiquidTheme } from '@/theme/liquidGlass';
@@ -110,12 +110,15 @@ interface AppContextValue {
   usersMap: Record<string, UserProfile>;
   activeChatId: string | null;
   setActiveChatId: (chatId: string | null) => void;
+  pendingJumpTarget: { chatId: string; msgId?: string; nonce: number } | null;
+  navigateToMessage: (chatId: string, msgId?: string) => void;
+  clearPendingJumpTarget: (nonce?: number) => void;
   appThemeKey: AppThemeKey;
   appTheme: LiquidTheme;
   setAppTheme: (key: AppThemeKey) => void;
   toastState: ToastState | null;
   dialogState: DialogConfig | null;
-  showToast: (title: string, body?: string, type?: 'info' | 'success' | 'error') => void;
+  showToast: (title: string, body?: string, type?: 'info' | 'success' | 'error', nav?: { chatId?: string; msgId?: string }) => void;
   showDialog: (cfg: DialogConfig) => void;
   dismissDialog: () => void;
   loginWithNickOrEmail: (loginInput: string, password: string) => Promise<void>;
@@ -228,6 +231,11 @@ interface AppContextValue {
   toggleInstallEmojiPack: (packId: string) => void;
   recentCustomEmojis: string[];
   pushRecentCustomEmoji: (token: string) => void;
+  recentEmojis: string[];
+  pushRecentEmoji: (emoji: string) => void;
+  recentMixedEmojis: string[];
+  recentGifs: string[];
+  pushRecentGif: (url: string) => void;
   customEmojiMap: Record<string, string>;
   lastWheelSpinAt: number;
   claimDailyWheelBonus: (amount: number) => Promise<void>;
@@ -265,6 +273,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [outgoingRequests, setOutgoingRequests] = useState<FriendRequestItem[]>([]);
   const [usersMap, setUsersMap] = useState<Record<string, UserProfile>>({});
   const [activeChatId, setActiveChatIdState] = useState<string | null>(null);
+  const [pendingJumpTarget, setPendingJumpTarget] = useState<{ chatId: string; msgId?: string; nonce: number } | null>(null);
   const [appThemeKey, setAppThemeKeyState] = useState<AppThemeKey>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
     return saved && (saved === 'dark' || saved === 'midnight' || saved === 'coffee-dark' || saved === 'moss')
@@ -323,7 +332,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [updateState, setUpdateState] = useState<DesktopUpdateState>({
     status: 'idle',
-    currentVersion: '3.1.4',
+    currentVersion: '3.1.5',
     availableVersion: '',
     notes: '',
     publishedAt: '',
@@ -370,6 +379,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [installedPackIds, setInstalledPackIds] = useState<string[]>(initialPrefs.installedPackIds || []);
   const [installedEmojiPackIds, setInstalledEmojiPackIds] = useState<string[]>(initialPrefs.installedEmojiPackIds || []);
   const [recentCustomEmojis, setRecentCustomEmojis] = useState<string[]>(initialPrefs.recentCustomEmojis || []);
+  const [recentEmojis, setRecentEmojis] = useState<string[]>(
+    Array.isArray(initialPrefs.recentEmojis) && initialPrefs.recentEmojis.length > 0
+      ? initialPrefs.recentEmojis
+      : ['😭', '👍', '❤️', '😂', '🔥', '🥹', '😍', '🤩', '😎', '🥳', '🤔', '👌', '😘', '🎉']
+  );
+  const [recentMixedEmojis, setRecentMixedEmojis] = useState<string[]>(
+    Array.isArray(initialPrefs.recentMixedEmojis) && initialPrefs.recentMixedEmojis.length > 0
+      ? initialPrefs.recentMixedEmojis
+      : Array.isArray(initialPrefs.recentCustomEmojis) && initialPrefs.recentCustomEmojis.length > 0
+      ? [...initialPrefs.recentCustomEmojis, ...(initialPrefs.recentEmojis || ['😭', '👍', '❤️', '😂', '🔥', '🥹', '😍', '😎'])]
+      : ['😭', '👍', '❤️', '😂', '🔥', '🥹', '😍', '🤩', '😎', '🥳', '🤔', '👌']
+  );
+  const [recentGifs, setRecentGifs] = useState<string[]>(initialPrefs.recentGifs || []);
   const [customEmojiMap, setCustomEmojiMap] = useState<Record<string, string>>({});
   const [lastWheelSpinAt, setLastWheelSpinAt] = useState<number>(initialPrefs.lastWheelSpinAt || 0);
 
@@ -434,6 +456,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       installedPackIds,
       installedEmojiPackIds,
       recentCustomEmojis,
+      recentEmojis,
+      recentMixedEmojis,
+      recentGifs,
       lastWheelSpinAt,
       customToastEnabled,
       toastPosition,
@@ -449,7 +474,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     chatWallpaper, chatFontSize, pinCode, personalNotes, favoriteStickers, recentStickers,
     powerSaveMode, enterToSend, screenProtection, quickTemplates, chatSoundTones,
     hiddenVaultChatIds, vaultPasscode, savedAccounts, deviceSessionId, aiSettings, appLang,
-    clearVoiceConfig, installedPackIds, installedEmojiPackIds, recentCustomEmojis, lastWheelSpinAt,
+    clearVoiceConfig, installedPackIds, installedEmojiPackIds, recentCustomEmojis,
+    recentEmojis, recentMixedEmojis, recentGifs, lastWheelSpinAt,
     customToastEnabled, toastPosition,
   ]);
 
@@ -531,8 +557,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const offDnd = desktopBridge.onDndChange((ev) => {
       setSystemDndBusy(Boolean(ev.busy));
     });
-    const offOpen = desktopBridge.onOpenChat((cid) => {
-      if (cid) setActiveChatId(cid);
+    const offOpen = desktopBridge.onOpenChat((payload) => {
+      const targetChatId = typeof payload === 'string' ? payload : payload?.chatId || '';
+      const targetMsgId = typeof payload === 'object' && payload ? payload.msgId || '' : '';
+      if (targetChatId) navigateToMessage(targetChatId, targetMsgId);
     });
     const offReply = desktopBridge.onQuickReply(async ({ chatId, text }) => {
       const curMe = meRef.current;
@@ -545,6 +573,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         author: chatObj?.type === 'channel' ? (chatObj.name || curMe.nick) : curMe.nick,
         text: clean,
         at: now,
+        views: { [curMe.uid]: now },
       };
       if (curMe.prefix) {
         payload.prefix = curMe.prefix;
@@ -555,10 +584,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
       try {
-        await set(push(ref(rtdb, `messages/${chatId}`)), payload);
+        const msgRef = push(ref(rtdb, `messages/${chatId}`));
+        await set(msgRef, payload);
         await update(ref(rtdb, `chats/${chatId}`), {
           lastMsg: clean,
           lastMsgAt: now,
+          lastMsgId: msgRef.key || '',
           lastMsgUid: curMe.uid,
           lastMsgSilent: false,
         });
@@ -615,9 +646,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const showToast = (title: string, body?: string, type: 'info' | 'success' | 'error' = 'info') => {
+  const navigateToMessage = (chatId: string, msgId = '') => {
+    if (!chatId) return;
+    setActiveChatId(chatId);
+    setPendingJumpTarget({ chatId, msgId: msgId || '', nonce: Date.now() + Math.random() });
+  };
+
+  const clearPendingJumpTarget = (nonce?: number) => {
+    setPendingJumpTarget((cur) => {
+      if (!cur) return null;
+      if (nonce !== undefined && cur.nonce !== nonce) return cur;
+      return null;
+    });
+  };
+
+  const showToast = (title: string, body?: string, type: 'info' | 'success' | 'error' = 'info', nav?: { chatId?: string; msgId?: string }) => {
     const id = Date.now() + Math.random();
-    setToastState({ id, title, body, type });
+    setToastState({ id, title, body, type, chatId: nav?.chatId, msgId: nav?.msgId });
     setTimeout(() => {
       setToastState((prev) => (prev && prev.id === id ? null : prev));
     }, 3400);
@@ -745,11 +790,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const notifyAvatar = partner?.avatar || raw.avatar || '';
             const notifyText = cleanBody.replace(/\[ce:[^\]]+\]/g, '✨');
             if (!isMuted && !isSilent) {
-              desktopBridge.isFocused().then((focused) => {
+              desktopBridge.isFocused().then(async (focused) => {
                 if (cid !== activeChatIdRef.current || !focused) {
+                  let targetMsgId = raw.lastMsgId ? String(raw.lastMsgId) : '';
+                  if (!targetMsgId) {
+                    try {
+                      const lastSnap = await get(query(ref(rtdb, `messages/${cid}`), limitToLast(1)));
+                      const lastVal = lastSnap.val();
+                      if (lastVal && typeof lastVal === 'object') {
+                        targetMsgId = Object.keys(lastVal)[0] || '';
+                      }
+                    } catch {}
+                  }
                   const tone = chatSoundTonesRef.current[cid] || 'default';
                   soundEngine.playMessageTone(tone);
-                  desktopBridge.notify(title, notifyText, cid, false, notifyAvatar);
+                  desktopBridge.notify(title, notifyText, cid, false, notifyAvatar, false, targetMsgId);
                 }
               });
             }
@@ -1193,7 +1248,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
   const pushRecentCustomEmoji = (token: string) => {
     if (!token) return;
-    setRecentCustomEmojis((prev) => [token, ...prev.filter((t) => t !== token)].slice(0, 24));
+    setRecentCustomEmojis((prev) => [token, ...prev.filter((t) => t !== token)].slice(0, 32));
+    setRecentMixedEmojis((prev) => [token, ...prev.filter((t) => t !== token)].slice(0, 42));
+  };
+  const pushRecentEmoji = (emoji: string) => {
+    if (!emoji) return;
+    setRecentEmojis((prev) => [emoji, ...prev.filter((e) => e !== emoji)].slice(0, 32));
+    setRecentMixedEmojis((prev) => [emoji, ...prev.filter((e) => e !== emoji)].slice(0, 42));
+  };
+  const pushRecentGif = (url: string) => {
+    if (!url) return;
+    setRecentGifs((prev) => [url, ...prev.filter((g) => g !== url)].slice(0, 24));
   };
 
   const claimDailyWheelBonus = async (amount: number) => {
@@ -1569,11 +1634,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     soundEngine.playMessageTone('default');
     desktopBridge.notify(
       me?.nick ? `${me.nick} · NonsenseChat` : 'NonsenseChat',
-      'Оверлейное уведомление поверх всех окон работает! Нажмите «Ответить», чтобы написать прямо отсюда.',
+      'Оверлейное уведомление поверх всех окон работает! Нажмите, чтобы перейти к сообщению.',
       sampleChat?.id || '',
       false,
       me?.avatar || '',
-      true
+      true,
+      sampleChat?.lastMsgId || ''
     );
   };
 
@@ -1640,7 +1706,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     <AppContext.Provider
       value={{
         authUser, loadingAuth, me, chats, incomingRequests, outgoingRequests, usersMap,
-        activeChatId, setActiveChatId, appThemeKey, appTheme, setAppTheme,
+        activeChatId, setActiveChatId, pendingJumpTarget, navigateToMessage, clearPendingJumpTarget,
+        appThemeKey, appTheme, setAppTheme,
         toastState, dialogState, showToast, showDialog, dismissDialog,
         loginWithNickOrEmail, registerAccount, resetPassword, logout,
         openOrCreateDm, addFriendByNick, sendFriendRequest, acceptFriendRequest, declineFriendRequest,
@@ -1666,6 +1733,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         aiSettings, setAiSettings, callAiHubProvider, openAiHubChat, appLang, setAppLang,
         clearVoiceConfig, setClearVoiceConfig, installedPackIds, toggleInstallStickerPack,
         installedEmojiPackIds, toggleInstallEmojiPack, recentCustomEmojis, pushRecentCustomEmoji,
+        recentEmojis, pushRecentEmoji, recentMixedEmojis, recentGifs, pushRecentGif,
         customEmojiMap, lastWheelSpinAt, claimDailyWheelBonus, grantPirozhkiToUser,
         creatorAddFriendDirect, removeMyPrefix,
         customToastEnabled, setCustomToastEnabled, toastPosition, setToastPosition, sendTestNotification,

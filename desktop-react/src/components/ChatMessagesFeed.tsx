@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { CheckCheck, Download, Pause, Play } from 'lucide-react';
+import { CheckCheck, Download, Eye, Pause, Play } from 'lucide-react';
 import { LiquidTheme } from '@/theme/liquidGlass';
 import { MessageItem, UserProfile } from '@/types';
 import {
@@ -34,6 +34,13 @@ export interface ChatFeedActions {
   onOpenExternal: (url: string) => void;
   onToggleReaction: (msg: MessageItem, emoji: string) => void;
   onOpenComments: (msg: MessageItem) => void;
+  onOpenViewers: (msg: MessageItem) => void;
+}
+
+function formatViewsCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(n);
 }
 
 interface MessageRowProps {
@@ -90,6 +97,11 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
   const isLockedPaid = (msg.paidCost || 0) > 0 && !isMe && !msg.unlockedBy?.[meUid || ''];
   const reactions = msg.reactions || {};
   const decodedText = useMemo(() => (msg.text ? decodeMsgText(msg.text) : ''), [msg.text]);
+  const viewsCount = useMemo(() => {
+    const mapCount = msg.views && typeof msg.views === 'object' ? Object.keys(msg.views).length : 0;
+    const numericViews = typeof msg.viewsCount === 'number' ? msg.viewsCount : 0;
+    return Math.max(mapCount, numericViews, chatType === 'channel' ? 1 : 0);
+  }, [msg.views, msg.viewsCount, chatType]);
 
   return (
     <React.Fragment>
@@ -461,7 +473,31 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
                 )}
                 {msg.authorSignature && <span style={{ fontSize: 11, color: appTheme.textSub }}>{msg.authorSignature}</span>}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: isMe ? 'rgba(255,255,255,0.62)' : appTheme.textSub, marginLeft: 'auto' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: isMe ? 'rgba(255,255,255,0.62)' : appTheme.textSub, marginLeft: 'auto' }}>
+                {chatType === 'channel' && viewsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      actionsRef.current.onOpenViewers(msg);
+                    }}
+                    title={`Просмотры: ${viewsCount}`}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 3,
+                      border: 'none',
+                      background: 'transparent',
+                      padding: 0,
+                      color: 'inherit',
+                      fontSize: 11,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Eye size={12} />
+                    <span>{formatViewsCount(viewsCount)}</span>
+                  </button>
+                )}
                 {msg.edited && <span>ред.</span>}
                 <span>{formatTime(msg._atMs)}</span>
                 {isMe && <CheckCheck size={13} color={appTheme.accent} />}

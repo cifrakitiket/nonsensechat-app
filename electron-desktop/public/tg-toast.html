@@ -193,7 +193,7 @@
       card.className = 'toast-card';
       card.onclick = () => {
         if (replyToastId === t.id) return;
-        bridge.clickToast(t.id, t.chatId || '');
+        bridge.clickToast(t.id, t.chatId || '', t.msgId || '');
       };
 
       const main = document.createElement('div');

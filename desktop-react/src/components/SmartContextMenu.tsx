@@ -27,6 +27,7 @@ export interface SmartContextMenuProps {
   background: string;
   onClose: () => void;
   reactionBar?: React.ReactNode;
+  footer?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -68,6 +69,7 @@ export const SmartContextMenu: React.FC<SmartContextMenuProps> = ({
   background,
   onClose,
   reactionBar,
+  footer,
   children,
 }) => {
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -328,6 +330,17 @@ export const SmartContextMenu: React.FC<SmartContextMenuProps> = ({
         }}
       >
         {children}
+        {footer && (
+          <div
+            style={{
+              marginTop: 4,
+              paddingTop: 4,
+              borderTop: '1px solid rgba(255,255,255,0.08)',
+            }}
+          >
+            {footer}
+          </div>
+        )}
       </div>
     </div>,
     document.body

@@ -56,6 +56,7 @@ export interface ChatItem {
   members: string[];
   lastMsg?: string;
   lastMsgAt?: number;
+  lastMsgId?: string;
   lastMsgUid?: string;
   lastMsgSilent?: boolean;
   unread?: number;
@@ -113,7 +114,7 @@ export interface MessageItem {
   forwardedFrom?: { author: string; hideAuthor?: boolean };
   reactions?: Record<string, Record<string, boolean>>;
   hiddenFor?: Record<string, boolean>;
-  views?: Record<string, boolean>;
+  views?: Record<string, boolean | number>;
   comments?: Record<string, any>;
   edited?: boolean;
   editedAt?: number;
@@ -216,6 +217,8 @@ export interface ToastState {
   title: string;
   body?: string;
   type: 'info' | 'success' | 'error';
+  chatId?: string;
+  msgId?: string;
 }
 
 export interface DialogButton {

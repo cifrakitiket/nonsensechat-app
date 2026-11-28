@@ -44,7 +44,7 @@ import { soundEngine } from '@/services/soundEngine';
 import { fileToDataUrl, formatTime } from '@/utils/formatters';
 
 export const GlobalSearchModal: React.FC<{ visible: boolean; onClose: () => void }> = ({ visible, onClose }) => {
-  const { me, chats, usersMap, setActiveChatId, openOrCreateDm, appTheme } = useApp();
+  const { me, chats, usersMap, setActiveChatId, navigateToMessage, openOrCreateDm, appTheme } = useApp();
   const [q, setQ] = useState('');
   const [ftsHits, setFtsHits] = useState<CachedSearchHit[]>([]);
 
@@ -117,7 +117,7 @@ export const GlobalSearchModal: React.FC<{ visible: boolean; onClose: () => void
             <>
               <div style={{ color: '#34d399', fontSize: 11, fontWeight: 700, marginTop: 4 }}>СООБЩЕНИЯ (SQLite FTS5)</div>
               {ftsHits.map((h) => (
-                <button key={`${h.chatId}_${h.id}`} type="button" onClick={() => { setActiveChatId(h.chatId); onClose(); }} style={{ padding: '8px 10px', borderRadius: 10, border: 'none', background: 'rgba(16,185,129,0.08)', color: appTheme.text, textAlign: 'left', cursor: 'pointer' }}>
+                <button key={`${h.chatId}_${h.id}`} type="button" onClick={() => { navigateToMessage(h.chatId, h.id); onClose(); }} style={{ padding: '8px 10px', borderRadius: 10, border: 'none', background: 'rgba(16,185,129,0.08)', color: appTheme.text, textAlign: 'left', cursor: 'pointer' }}>
                   <div style={{ fontSize: 11.5, color: appTheme.accent, fontWeight: 700 }}>{h.chatName || h.chatId} · {h.author} · {formatTime(h.atMs)}</div>
                   <div style={{ fontSize: 12.5, marginTop: 2 }}>{h.text}</div>
                 </button>

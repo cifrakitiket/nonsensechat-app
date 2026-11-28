@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld('ToastBridge', {
     ipcRenderer.on('toast-state', fn);
     return () => ipcRenderer.removeListener('toast-state', fn);
   },
-  clickToast: (id, chatId) => ipcRenderer.send('toast-click', { id, chatId }),
+  clickToast: (id, chatId, msgId) => ipcRenderer.send('toast-click', { id, chatId, msgId }),
   dismissToast: (id) => ipcRenderer.send('toast-dismiss', id),
   dismissAll: () => ipcRenderer.send('toast-dismiss-all'),
   sendQuickReply: (id, chatId, text) => ipcRenderer.send('toast-quick-reply', { id, chatId, text }),

@@ -1,13 +1,13 @@
 {
-  "version": "3.1.4",
+  "version": "3.1.5",
   "asarUrl": "https://hb.vkcs.cloud/noname/nonsensechat-desktop.asar",
-  "asarSha256": "ce267e88fec95e0ff158aec5db0587b223af07dc1b7a65a4b0da580b2aaa4009",
-  "asarSize": 3621982,
+  "asarSha256": "ab070ae54301a32ed9c690301a2d3b1c20c720731bfb50d95c2a7c06dcc0d127",
+  "asarSize": 3655723,
   "setupUrl": "https://hb.vkcs.cloud/noname/NonsenseChat-Setup.exe",
-  "setupSha256": "29e03fe90543e2cd49ef82bd92c49b57e0cfd666cb9df491c1e750bb35c97dcd",
-  "setupSize": 82796817,
-  "fileSize": 3621982,
-  "notes": "• Полное аппаратное GPU-ускорение (Direct3D 11 ANGLE + OOP-растеризация + Zero-Copy)\n• Устранены фризы при печати текста: лента сообщений изолирована через React.memo, черновики/localStorage/typing вынесены в debounce, включён content-visibility: auto\n• Надёжное автообновление и быстрый перезапуск через VK Cloud S3",
-  "releaseNotes": "• Полное аппаратное GPU-ускорение (Direct3D 11 ANGLE + OOP-растеризация + Zero-Copy)\n• Устранены фризы при печати текста: лента сообщений изолирована через React.memo, черновики/localStorage/typing вынесены в debounce, включён content-visibility: auto\n• Надёжное автообновление и быстрый перезапуск через VK Cloud S3",
-  "publishedAt": "2026-11-28T17:44:56.935Z"
+  "setupSha256": "e32f7287499a397f6a9af1beef8e4b8e5cadf0c4c0a3c40b9df30ec42fdb5ac6",
+  "setupSize": 82803660,
+  "fileSize": 3655723,
+  "notes": "• Групповые голосовые и видеозвонки WebRTC Mesh (общие комнаты с веб-версией)\n• Умные контекстные окна: появляются рядом с сообщением, не перекрывая текст\n• Мини-редактор текста в стиле Telegram: спойлеры с анимацией, зачёркивание, код, цитаты и ссылки\n• Прямые автообновления ПК-версии через VK Cloud S3 как в Android",
+  "releaseNotes": "• Групповые голосовые и видеозвонки WebRTC Mesh (общие комнаты с веб-версией)\n• Умные контекстные окна: появляются рядом с сообщением, не перекрывая текст\n• Мини-редактор текста в стиле Telegram: спойлеры с анимацией, зачёркивание, код, цитаты и ссылки\n• Прямые автообновления ПК-версии через VK Cloud S3 как в Android",
+  "publishedAt": "2026-11-28T17:59:54.879Z"
 }
