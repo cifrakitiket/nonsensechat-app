@@ -208,6 +208,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const lastTypingEmitRef = useRef<number>(0);
   const prevTextareaMetaRef = useRef<{ chatId: string; len: number; lines: number }>({ chatId: '', len: 0, lines: 1 });
   const stampedViewsRef = useRef<Set<string>>(new Set());
+  const feedActionsRef = useRef<ChatFeedActions>(null as any);
   latestComposerRef.current = text;
 
   useEffect(() => {
@@ -849,7 +850,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const topicsList = chat.topics ? Object.keys(chat.topics).map((k) => ({ id: k, ...chat.topics![k] })) : [];
 
-  const feedActionsRef = useRef<ChatFeedActions>(null as any);
   feedActionsRef.current = {
     onToggleSelect: (msgId) =>
       setSelectedIds((prevIds) => (prevIds.includes(msgId) ? prevIds.filter((x) => x !== msgId) : [...prevIds, msgId])),

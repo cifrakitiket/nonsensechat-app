@@ -1,13 +1,13 @@
 {
-  "version": "3.1.5",
+  "version": "3.1.6",
   "asarUrl": "https://hb.vkcs.cloud/noname/nonsensechat-desktop.asar",
-  "asarSha256": "ab070ae54301a32ed9c690301a2d3b1c20c720731bfb50d95c2a7c06dcc0d127",
-  "asarSize": 3655723,
+  "asarSha256": "7fd09e4c0629025b7e32133bb922486dda5b7cb694d8a711c7d3ccdade5ede4a",
+  "asarSize": 3655847,
   "setupUrl": "https://hb.vkcs.cloud/noname/NonsenseChat-Setup.exe",
-  "setupSha256": "e32f7287499a397f6a9af1beef8e4b8e5cadf0c4c0a3c40b9df30ec42fdb5ac6",
-  "setupSize": 82803660,
-  "fileSize": 3655723,
+  "setupSha256": "92985a8c4d6ad9b4eab820717825514f10337f066a96f59d1e70386027a75563",
+  "setupSize": 82803586,
+  "fileSize": 3655847,
   "notes": "• Групповые голосовые и видеозвонки WebRTC Mesh (общие комнаты с веб-версией)\n• Умные контекстные окна: появляются рядом с сообщением, не перекрывая текст\n• Мини-редактор текста в стиле Telegram: спойлеры с анимацией, зачёркивание, код, цитаты и ссылки\n• Прямые автообновления ПК-версии через VK Cloud S3 как в Android",
   "releaseNotes": "• Групповые голосовые и видеозвонки WebRTC Mesh (общие комнаты с веб-версией)\n• Умные контекстные окна: появляются рядом с сообщением, не перекрывая текст\n• Мини-редактор текста в стиле Telegram: спойлеры с анимацией, зачёркивание, код, цитаты и ссылки\n• Прямые автообновления ПК-версии через VK Cloud S3 как в Android",
-  "publishedAt": "2026-11-28T17:59:54.879Z"
+  "publishedAt": "2026-11-29T05:46:11.986Z"
 }
