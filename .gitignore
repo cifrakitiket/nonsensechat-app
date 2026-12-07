@@ -21,6 +21,7 @@ desktop-react/dist/
 
 # React Native & Android builds
 react-native-android/android/app/build/
+react-native-android/android/app/.cxx/
 react-native-android/android/.gradle/
 react-native-android/android/build/
 flutter_android/build/

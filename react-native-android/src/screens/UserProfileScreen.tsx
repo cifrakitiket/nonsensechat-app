@@ -420,7 +420,7 @@ export default function UserProfileScreen({ route, navigation }: any) {
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
                   <Text style={styles.statVal}>{(user.pirozhki || 0).toLocaleString('ru-RU')}</Text>
                   <Image
-                    source={require('../../android/app/src/main/assets/public/pirozhok.png')}
+                    source={require('../assets/pirozhok.png')}
                     style={{ width: 18, height: 18 }}
                   />
                 </View>

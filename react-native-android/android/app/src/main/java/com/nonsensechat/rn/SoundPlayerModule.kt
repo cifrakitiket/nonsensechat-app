@@ -273,20 +273,16 @@ class SoundPlayerModule(reactContext: ReactApplicationContext) : ReactContextBas
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                 .build()
         )
-        if (source.startsWith("data:audio")) {
-            val commaIdx = source.indexOf(',')
-            if (commaIdx == -1) {
-                player.release()
-                return null
-            }
-            val b64 = source.substring(commaIdx + 1)
-            val bytes = Base64.decode(b64, Base64.DEFAULT)
-            val tmp = File(reactApplicationContext.cacheDir, cacheFileName)
-            FileOutputStream(tmp).use { it.write(bytes) }
-            player.setDataSource(tmp.absolutePath)
-        } else {
-            player.setDataSource(source)
+        val defaultExt = if (cacheFileName.endsWith(".mp3")) "mp3" else "m4a"
+        val resolved = NativeCore.resolveMediaSourceToFile(
+            reactApplicationContext.cacheDir,
+            source,
+            defaultExt
+        ) ?: run {
+            player.release()
+            return null
         }
+        player.setDataSource(resolved)
         player.prepare()
         return player
     }

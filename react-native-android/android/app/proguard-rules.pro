@@ -6,6 +6,8 @@
 -keep class com.nonsensechat.rn.** { *; }
 -keepclassmembers class * {
     @com.facebook.react.bridge.ReactMethod <methods>;
+    @com.facebook.react.uimanager.annotations.ReactProp <methods>;
+    @com.facebook.react.uimanager.annotations.ReactPropGroup <methods>;
 }
 
 # Keep React Native & Hermes

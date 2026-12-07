@@ -27,8 +27,11 @@ class MainActivity : ReactActivity() {
       val chatId = intent?.getStringExtra("chatId")
           ?: intent?.getStringExtra("openChat")
           ?: intent?.data?.lastPathSegment
+      val msgId = intent?.getStringExtra("msgId")
+          ?: intent?.data?.getQueryParameter("msgId")
+          ?: ""
       if (!chatId.isNullOrEmpty()) {
-          NotificationModule.emitOpenChatEvent(chatId)
+          NotificationModule.emitOpenChatEvent(chatId, msgId)
       }
   }
 }

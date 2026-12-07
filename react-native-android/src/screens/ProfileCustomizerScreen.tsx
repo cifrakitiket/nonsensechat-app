@@ -100,7 +100,7 @@ export default function ProfileCustomizerScreen({ navigation }: any) {
               onPress={() => navigation.navigate('PirozhkiStore', { initialTab: 'buy' })}
             >
               <Image
-                source={require('../../android/app/src/main/assets/public/pirozhok.png')}
+                source={require('../assets/pirozhok.png')}
                 style={{ width: 15, height: 15 }}
               />
               <Text style={{ color: '#fbbf24', fontWeight: '800', fontSize: 12 }}>

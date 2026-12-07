@@ -30,7 +30,6 @@ import { ScalePressable } from '../components/ScalePressable';
 import { ProfileQrAndNotesModal } from '../components/ProfileQrAndNotesModal';
 import { StorageAndPrivacyModal } from '../components/StorageAndPrivacyModal';
 import { AccountsDevicesHiddenModal } from '../components/AccountsDevicesHiddenModal';
-import { PowerTemplatesModal } from '../components/PowerTemplatesModal';
 import { SpecialBadges } from '../components/SpecialBadges';
 import { AiHubSettingsModal } from '../components/AiHubSettingsModal';
 import { AppInfoLegalReportModal, InfoModalMode } from '../components/AppInfoLegalReportModal';
@@ -65,7 +64,6 @@ export default function ProfileScreen({ navigation }: any) {
   const [showQrModal, setShowQrModal] = useState(false);
   const [showStoragePrivacyModal, setShowStoragePrivacyModal] = useState(false);
   const [showAccountsModal, setShowAccountsModal] = useState(false);
-  const [showPowerModal, setShowPowerModal] = useState(false);
   const [showAiModal, setShowAiModal] = useState(false);
   const [infoModalMode, setInfoModalMode] = useState<InfoModalMode | null>(null);
 
@@ -179,7 +177,7 @@ export default function ProfileScreen({ navigation }: any) {
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
                 <Image
-                  source={require('../../android/app/src/main/assets/public/pirozhok.png')}
+                  source={require('../assets/pirozhok.png')}
                   style={{ width: 34, height: 34 }}
                 />
                 <View>
@@ -216,18 +214,9 @@ export default function ProfileScreen({ navigation }: any) {
           </GlassCard>
         </View>
 
-        {/* Group 1: SuperApp, Appearance & Identity */}
+        {/* Group 1: Appearance & Identity */}
         <View style={{ paddingHorizontal: 12, marginBottom: 12 }}>
           <GlassCard radius={RADII.CARD}>
-            <TouchableOpacity
-              style={styles.settingItem}
-              onPress={() => navigation.navigate('SuperApp')}
-            >
-              <Text style={styles.settingIcon}>🚀</Text>
-              <Text style={[styles.settingText, { color: appTheme.text }]}>Мини-аппы и ИИ-инструменты</Text>
-              <Text style={styles.settingArrow}>›</Text>
-            </TouchableOpacity>
-
             <TouchableOpacity
               style={styles.settingItem}
               onPress={() => setShowAiModal(true)}
@@ -348,15 +337,6 @@ export default function ProfileScreen({ navigation }: any) {
                 thumbColor="#FFFFFF"
               />
             </View>
-
-            <TouchableOpacity
-              style={[styles.settingItem, { borderBottomWidth: 0 }]}
-              onPress={() => setShowPowerModal(true)}
-            >
-              <Text style={styles.settingIcon}>🔋</Text>
-              <Text style={[styles.settingText, { color: appTheme.text }]}>Энергосбережение и /шаблоны</Text>
-              <Text style={styles.settingArrow}>›</Text>
-            </TouchableOpacity>
           </GlassCard>
         </View>
 
@@ -478,11 +458,6 @@ export default function ProfileScreen({ navigation }: any) {
       <AccountsDevicesHiddenModal
         visible={showAccountsModal}
         onClose={() => setShowAccountsModal(false)}
-      />
-
-      <PowerTemplatesModal
-        visible={showPowerModal}
-        onClose={() => setShowPowerModal(false)}
       />
 
       <AiHubSettingsModal

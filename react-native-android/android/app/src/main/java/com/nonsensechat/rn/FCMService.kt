@@ -28,8 +28,9 @@ class FCMService : FirebaseMessagingService() {
         val title = notification?.title ?: data["title"] ?: "Беспонтовый Чат"
         val body = notification?.body ?: data["body"] ?: data["message"] ?: "Новое сообщение"
         val chatId = data["chatId"] ?: data["openChat"] ?: ""
+        val msgId = data["msgId"] ?: data["messageId"] ?: data["lastMsgId"] ?: ""
 
-        NotificationModule.showNotificationStatic(applicationContext, title, body, chatId)
+        NotificationModule.showNotificationStatic(applicationContext, title, body, chatId, msgId)
     }
 
     override fun onNewToken(token: String) {

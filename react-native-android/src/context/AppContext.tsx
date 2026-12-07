@@ -397,6 +397,12 @@ interface AppContextValue {
   toggleInstallEmojiPack: (packId: string) => void;
   recentCustomEmojis: string[];
   pushRecentCustomEmoji: (token: string) => void;
+  recentEmojis: string[];
+  pushRecentEmoji: (emoji: string) => void;
+  recentMixedEmojis: string[];
+  pushRecentMixedEmoji: (item: string) => void;
+  recentGifs: string[];
+  pushRecentGif: (url: string) => void;
   customEmojiMap: Record<string, string>;
   lastWheelSpinAt: number;
   claimDailyWheelBonus: (amount: number) => Promise<void>;
@@ -472,6 +478,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [installedPackIds, setInstalledPackIds] = useState<string[]>([]);
   const [installedEmojiPackIds, setInstalledEmojiPackIds] = useState<string[]>([]);
   const [recentCustomEmojis, setRecentCustomEmojis] = useState<string[]>([]);
+  const [recentEmojis, setRecentEmojis] = useState<string[]>([]);
+  const [recentMixedEmojis, setRecentMixedEmojis] = useState<string[]>([]);
+  const [recentGifs, setRecentGifs] = useState<string[]>([]);
   const [customEmojiMap, setCustomEmojiMap] = useState<Record<string, string>>({});
   const [lastWheelSpinAt, setLastWheelSpinAt] = useState<number>(0);
 
@@ -525,6 +534,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (Array.isArray(p.installedPackIds)) setInstalledPackIds(p.installedPackIds);
           if (Array.isArray(p.installedEmojiPackIds)) setInstalledEmojiPackIds(p.installedEmojiPackIds);
           if (Array.isArray(p.recentCustomEmojis)) setRecentCustomEmojis(p.recentCustomEmojis);
+          if (Array.isArray(p.recentEmojis)) setRecentEmojis(p.recentEmojis);
+          if (Array.isArray(p.recentMixedEmojis)) setRecentMixedEmojis(p.recentMixedEmojis);
+          if (Array.isArray(p.recentGifs)) setRecentGifs(p.recentGifs);
           if (typeof p.lastWheelSpinAt === 'number') setLastWheelSpinAt(p.lastWheelSpinAt);
           if (typeof p.deviceSessionId === 'string' && p.deviceSessionId) {
             setDeviceSessionId(p.deviceSessionId);
@@ -568,6 +580,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         installedPackIds,
         installedEmojiPackIds,
         recentCustomEmojis,
+        recentEmojis,
+        recentMixedEmojis,
+        recentGifs,
         lastWheelSpinAt,
       });
       NativeModules.NativeStorageModule?.setItem?.('nc_tg_prefs_v1', payload);
@@ -598,6 +613,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     installedPackIds,
     installedEmojiPackIds,
     recentCustomEmojis,
+    recentEmojis,
+    recentMixedEmojis,
+    recentGifs,
     lastWheelSpinAt,
   ]);
 
@@ -802,7 +820,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (deviceSessionId) {
       set(ref(rtdb, `users/${me.uid}/sessions/${deviceSessionId}`), {
         id: deviceSessionId,
-        device: Platform.OS === 'android' ? 'Android · NonsenseChat v5.3' : 'NonsenseChat Client',
+        device: Platform.OS === 'android' ? 'Android · NonsenseChat v3.1.7' : 'NonsenseChat Client',
         lastActive: Date.now(),
       }).catch(() => {});
     }
@@ -1036,9 +1054,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
+  const pushRecentMixedEmoji = (item: string) => {
+    if (!item) return;
+    setRecentMixedEmojis((prev) => [item, ...prev.filter((x) => x !== item)].slice(0, 32));
+  };
+
   const pushRecentCustomEmoji = (token: string) => {
     if (!token) return;
     setRecentCustomEmojis((prev) => [token, ...prev.filter((t) => t !== token)].slice(0, 24));
+    pushRecentMixedEmoji(token);
+  };
+
+  const pushRecentEmoji = (emoji: string) => {
+    if (!emoji) return;
+    setRecentEmojis((prev) => [emoji, ...prev.filter((e) => e !== emoji)].slice(0, 24));
+    pushRecentMixedEmoji(emoji);
+  };
+
+  const pushRecentGif = (url: string) => {
+    if (!url) return;
+    setRecentGifs((prev) => [url, ...prev.filter((u) => u !== url)].slice(0, 24));
   };
 
   const claimDailyWheelBonus = async (amount: number) => {
@@ -2144,6 +2179,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleInstallEmojiPack,
         recentCustomEmojis,
         pushRecentCustomEmoji,
+        recentEmojis,
+        pushRecentEmoji,
+        recentMixedEmojis,
+        pushRecentMixedEmoji,
+        recentGifs,
+        pushRecentGif,
         customEmojiMap,
         lastWheelSpinAt,
         claimDailyWheelBonus,

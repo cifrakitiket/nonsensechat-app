@@ -173,7 +173,7 @@ export default function PirozhkiStoreScreen({ route, navigation }: any) {
           <GlassCard radius={RADII.CARD} style={styles.balanceBanner}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
               <Image
-                source={require('../../android/app/src/main/assets/public/pirozhok.png')}
+                source={require('../assets/pirozhok.png')}
                 style={{ width: 36, height: 36 }}
               />
               <View>
@@ -281,7 +281,7 @@ export default function PirozhkiStoreScreen({ route, navigation }: any) {
                         </View>
                       )}
                       <Image
-                        source={require('../../android/app/src/main/assets/public/pirozhok.png')}
+                        source={require('../assets/pirozhok.png')}
                         style={{ width: 28, height: 28, marginBottom: 4 }}
                       />
                       <Text style={styles.packCount}>{p.count} шт.</Text>

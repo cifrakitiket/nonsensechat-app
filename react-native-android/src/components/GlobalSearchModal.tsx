@@ -4,6 +4,7 @@ import {
   FlatList,
   Linking,
   Modal,
+  NativeModules,
   StyleSheet,
   Text,
   TextInput,
@@ -73,10 +74,21 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     })();
   }, [visible]);
 
-  const q = query.trim().toLowerCase();
+  const q = query.trim();
+
+  const fastMatch = (haystack: string, needle: string): boolean => {
+    if (!needle) return true;
+    const fn = NativeModules.NativeCoreModule?.fastSearchMatchSync;
+    if (typeof fn === 'function') {
+      try {
+        return !!fn(haystack || '', needle);
+      } catch (_) {}
+    }
+    return String(haystack || '').toLowerCase().includes(needle.toLowerCase());
+  };
 
   const matchedMsgs = useMemo(
-    () => (q ? allMsgs.filter((m) => m.text.toLowerCase().includes(q)).slice(0, 60) : allMsgs.slice(0, 30)),
+    () => (q ? allMsgs.filter((m) => fastMatch(m.text, q)).slice(0, 60) : allMsgs.slice(0, 30)),
     [allMsgs, q]
   );
 
@@ -85,7 +97,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       chats.filter((c) => {
         const otherUid = c.type === 'dm' && me ? (c.members || []).find((m) => m !== me.uid) : undefined;
         const name = otherUid ? usersMap[otherUid]?.nick || c.name || '' : c.name || '';
-        return !q || name.toLowerCase().includes(q);
+        return !q || fastMatch(name, q);
       }),
     [chats, q, me, usersMap]
   );
@@ -93,7 +105,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   const matchedPeople = useMemo(
     () =>
       Object.values(usersMap).filter(
-        (u) => u.uid !== me?.uid && (!q || u.nick.toLowerCase().includes(q) || (u.bio || '').toLowerCase().includes(q))
+        (u) => u.uid !== me?.uid && (!q || fastMatch(u.nick, q) || fastMatch(u.bio || '', q))
       ),
     [usersMap, q, me?.uid]
   );
@@ -105,7 +117,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       const found = m.text.match(rx);
       if (found) {
         found.forEach((u, idx) => {
-          if (!q || u.toLowerCase().includes(q) || m.chatName.toLowerCase().includes(q)) {
+          if (!q || fastMatch(u, q) || fastMatch(m.chatName, q)) {
             out.push({ key: `${m.id}_${idx}`, url: u, chatName: m.chatName });
           }
         });

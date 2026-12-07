@@ -22,16 +22,32 @@ android {
         applicationId "com.nonsensechat.rn"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 3009
-        versionName "3.0"
+        versionCode 3107
+        versionName "3.1.7"
+        resConfigs "ru", "en"
         ndk {
-            abiFilters "arm64-v8a", "armeabi-v7a"
+            abiFilters "arm64-v8a"
+        }
+        externalNativeBuild {
+            cmake {
+                cppFlags "-std=c++17 -O3 -fvisibility=hidden"
+                arguments "-DANDROID_STL=c++_static"
+            }
         }
     }
     packagingOptions {
         jniLibs {
             useLegacyPackaging = true
         }
+    }
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+            version "3.22.1"
+        }
+    }
+    aaptOptions {
+        ignoreAssetsPattern "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:AntDesign.ttf:Entypo.ttf:EvilIcons.ttf:Feather.ttf:FontAwesome.ttf:FontAwesome5_Brands.ttf:FontAwesome5_Regular.ttf:FontAwesome5_Solid.ttf:FontAwesome6_Brands.ttf:FontAwesome6_Regular.ttf:FontAwesome6_Solid.ttf:Fontisto.ttf:Foundation.ttf:MaterialCommunityIcons.ttf:MaterialIcons.ttf:Octicons.ttf:SimpleLineIcons.ttf:Zocial.ttf"
     }
     signingConfigs {
         debug {

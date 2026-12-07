@@ -1,155 +1,233 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
+  NativeModules,
+  PermissionsAndroid,
+  Platform,
+  requireNativeComponent,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import Ionicons from 'react-native-vector-icons/Ionicons';
-import { RTCView, mediaDevices } from 'react-native-webrtc';
-import {
-  cancelNativeVoiceRecording,
-  startNativeVoiceRecording,
-  stopNativeVoiceRecording,
-  takeNativePhoto,
-  triggerHaptic,
-} from '../services/firebase';
+import { triggerHaptic } from '../services/firebase';
 import { useApp } from '../context/AppContext';
 import { GlassCard } from './GlassCard';
+
+const NCRoundCameraView = requireNativeComponent<any>('NCRoundCameraView');
+const VideoNoteRecorderNative = NativeModules.VideoNoteRecorderModule;
 
 interface VideoNoteRecorderModalProps {
   visible: boolean;
   onClose: () => void;
-  onSendVideoNote: (coverDataUrl: string, audioDataUrl: string, durationSec: number) => Promise<void>;
+  onSendVideoNote: (coverDataUrl: string, videoDataUrl: string, durationSec: number) => Promise<void>;
 }
+
+const MAX_VIDEO_NOTE_SEC = 60;
 
 export const VideoNoteRecorderModal: React.FC<VideoNoteRecorderModalProps> = ({
   visible,
   onClose,
   onSendVideoNote,
 }) => {
-  const { me, appTheme, showToast } = useApp();
-  const [stream, setStream] = useState<any | null>(null);
+  const { appTheme, showToast } = useApp();
+  const [hasPerm, setHasPerm] = useState(false);
+  const [facing, setFacing] = useState<'front' | 'back'>('front');
   const [recording, setRecording] = useState(false);
+  const [sending, setSending] = useState(false);
   const [sec, setSec] = useState(0);
-  const [coverUrl, setCoverUrl] = useState<string>('');
   const timerRef = useRef<any>(null);
+  const stoppingRef = useRef(false);
 
   useEffect(() => {
     if (!visible) {
-      stopAll();
+      cleanupSession();
       return;
     }
     let mounted = true;
     (async () => {
       try {
-        const s = await mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: 360, height: 360 },
-          audio: false,
-        });
-        if (!mounted) {
-          s.getTracks().forEach((t: any) => t.stop());
-          return;
+        if (Platform.OS === 'android') {
+          const res = await PermissionsAndroid.requestMultiple([
+            PermissionsAndroid.PERMISSIONS.CAMERA,
+            PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+          ]);
+          const camOk = res[PermissionsAndroid.PERMISSIONS.CAMERA] === PermissionsAndroid.RESULTS.GRANTED;
+          const micOk = res[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] === PermissionsAndroid.RESULTS.GRANTED;
+          if (mounted) setHasPerm(camOk && micOk);
+          if (!camOk || !micOk) {
+            showToast('Доступ', 'Разрешите камеру и микрофон для записи кружка', 'error');
+            onClose();
+            return;
+          }
+        } else {
+          setHasPerm(true);
         }
-        setStream(s);
-        await startNativeVoiceRecording(30000);
-        setRecording(true);
-        setSec(0);
-        timerRef.current = setInterval(() => {
-          setSec((prev) => prev + 1);
-        }, 1000);
-      } catch (e: any) {
-        showToast('Кружочек', e?.message || 'Разрешите камеру и микрофон', 'error');
-        onClose();
+
+        // Wait briefly for native NCRoundCameraView surface & Camera2 open
+        setTimeout(() => {
+          if (mounted) startRec();
+        }, 380);
+      } catch (_) {
+        if (mounted) onClose();
       }
     })();
+
     return () => {
       mounted = false;
-      stopAll();
+      cleanupSession();
     };
   }, [visible]);
 
-  const stopAll = () => {
+  const cleanupSession = () => {
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
     setRecording(false);
-    if (stream) {
-      try {
-        stream.getTracks().forEach((t: any) => t.stop());
-      } catch (_) {}
-      setStream(null);
+    setSec(0);
+    stoppingRef.current = false;
+    try {
+      VideoNoteRecorderNative?.cancelRecording?.().catch(() => {});
+    } catch (_) {}
+  };
+
+  const startRec = async () => {
+    try {
+      if (!VideoNoteRecorderNative?.startRecording) {
+        showToast('Камера', 'Нативный модуль записи кружков недоступен', 'error');
+        return;
+      }
+      await VideoNoteRecorderNative.startRecording();
+      setRecording(true);
+      setSec(0);
+      triggerHaptic(18);
+      if (timerRef.current) clearInterval(timerRef.current);
+      timerRef.current = setInterval(() => {
+        setSec((s) => {
+          const next = s + 1;
+          if (next >= MAX_VIDEO_NOTE_SEC) {
+            handleStopAndSend();
+          }
+          return next;
+        });
+      }, 1000);
+    } catch (e: any) {
+      showToast('Камера', e?.message || 'Не удалось начать запись кружка', 'error');
+    }
+  };
+
+  const handleStopAndSend = async () => {
+    if (stoppingRef.current || sending) return;
+    stoppingRef.current = true;
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    setRecording(false);
+    setSending(true);
+    try {
+      const res = await VideoNoteRecorderNative?.stopRecording?.();
+      const videoUrl = res?.videoDataUrl || '';
+      const coverUrl = res?.coverDataUrl || '';
+      const duration = Math.max(1, Number(res?.duration) || sec || 1);
+      if (!videoUrl) {
+        throw new Error('Не удалось сохранить видеокружок');
+      }
+      await onSendVideoNote(coverUrl, videoUrl, duration);
+      triggerHaptic(22);
+      onClose();
+    } catch (e: any) {
+      showToast('Кружочек', e?.message || 'Ошибка записи видеокружка', 'error');
+      onClose();
+    } finally {
+      setSending(false);
+      stoppingRef.current = false;
     }
   };
 
   const handleCancel = () => {
-    cancelNativeVoiceRecording();
-    stopAll();
-    setCoverUrl('');
+    triggerHaptic(10);
+    cleanupSession();
     onClose();
   };
 
-  const handleSnapCover = async () => {
-    try {
-      const snap = await takeNativePhoto();
-      if (snap?.dataUrl) setCoverUrl(snap.dataUrl);
-    } catch (_) {}
-  };
-
-  const handleSend = async () => {
-    try {
-      const dur = Math.max(1, sec);
-      stopAll();
-      const voiceRes = await stopNativeVoiceRecording();
-      if (!voiceRes?.dataUrl) {
-        onClose();
-        return;
-      }
-      const finalCover = coverUrl || me?.avatar || '';
-      setCoverUrl('');
-      onClose();
-      triggerHaptic(18);
-      await onSendVideoNote(finalCover, voiceRes.dataUrl, voiceRes.duration || dur);
-    } catch (e: any) {
-      showToast('Кружочек', e?.message || 'Ошибка сохранения кружочка', 'error');
-      onClose();
-    }
-  };
+  const formatTimer = (s: number) =>
+    `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={handleCancel}>
       <View style={styles.backdrop}>
-        <GlassCard radius={32} strong style={styles.card}>
-          <Text style={[styles.title, { color: appTheme.text }]}>⭕ Видеокружочек</Text>
-          <View style={[styles.circleFrame, { borderColor: appTheme.accent }]}>
-            {stream ? (
-              <RTCView streamURL={stream.toURL()} style={styles.circleVideo} objectFit="cover" mirror />
-            ) : (
-              <View style={[styles.circleVideo, { backgroundColor: '#0f172a' }]} />
+        <GlassCard radius={30} strong style={styles.card}>
+          <View style={styles.topHeader}>
+            <Text style={styles.title}>🎥 Видеокружок</Text>
+            {!recording && !sending && (
+              <TouchableOpacity
+                onPress={() => {
+                  triggerHaptic(6);
+                  setFacing((f) => (f === 'front' ? 'back' : 'front'));
+                }}
+                style={styles.flipBtn}
+              >
+                <Ionicons name="camera-reverse-outline" size={18} color="#fff" />
+              </TouchableOpacity>
             )}
           </View>
-          <Text style={{ color: '#ef4444', fontWeight: '800', fontSize: 16, marginTop: 12 }}>
-            ● 0:{sec < 10 ? `0${sec}` : sec}
-          </Text>
-          <Text style={{ color: appTheme.textSub, fontSize: 12, marginTop: 4, textAlign: 'center' }}>
-            {recording ? 'Идёт запись голоса и кружка...' : 'Подготовка камеры...'}
-          </Text>
 
-          <View style={styles.btnRow}>
-            <TouchableOpacity style={styles.cancelBtn} onPress={handleCancel}>
-              <Ionicons name="trash-outline" size={22} color="#f87171" />
+          <View style={[styles.circleFrame, { borderColor: recording ? '#ef4444' : appTheme.accent }]}>
+            {hasPerm && visible ? (
+              <NCRoundCameraView
+                facing={facing}
+                active={visible}
+                style={styles.nativeCam}
+              />
+            ) : (
+              <View style={styles.placeholder}>
+                <ActivityIndicator color="#fff" />
+              </View>
+            )}
+
+            {recording && (
+              <View style={styles.recBadge}>
+                <View style={styles.recDot} />
+                <Text style={styles.recText}>{formatTimer(sec)} / 1:00</Text>
+              </View>
+            )}
+            {sending && (
+              <View style={styles.sendingOverlay}>
+                <ActivityIndicator size="large" color="#fff" />
+                <Text style={{ color: '#fff', fontSize: 12.5, fontWeight: '800', marginTop: 8 }}>
+                  Обработка...
+                </Text>
+              </View>
+            )}
+          </View>
+
+          <View style={styles.controls}>
+            <TouchableOpacity style={styles.cancelBtn} onPress={handleCancel} disabled={sending}>
+              <Text style={{ color: '#f87171', fontWeight: '800', fontSize: 14 }}>Отмена</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.snapBtn} onPress={handleSnapCover}>
-              <Ionicons name="camera-outline" size={20} color="#fff" />
-              <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>
-                {coverUrl ? 'Кадр ✓' : 'Кадр'}
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.sendBtn, { backgroundColor: appTheme.accent }]} onPress={handleSend}>
-              <Ionicons name="send" size={20} color="#000" />
-            </TouchableOpacity>
+            {recording ? (
+              <TouchableOpacity
+                style={[styles.sendBtn, { backgroundColor: appTheme.accent }]}
+                onPress={handleStopAndSend}
+                disabled={sending}
+              >
+                <Ionicons name="send" size={15} color="#000" />
+                <Text style={{ color: '#000', fontWeight: '900', fontSize: 14 }}>Отправить</Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                style={[styles.sendBtn, { backgroundColor: '#ef4444' }]}
+                onPress={startRec}
+                disabled={sending || !hasPerm}
+              >
+                <Ionicons name="videocam" size={16} color="#fff" />
+                <Text style={{ color: '#fff', fontWeight: '900', fontSize: 14 }}>Запись</Text>
+              </TouchableOpacity>
+            )}
           </View>
         </GlassCard>
       </View>
@@ -158,35 +236,111 @@ export const VideoNoteRecorderModal: React.FC<VideoNoteRecorderModalProps> = ({
 };
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.78)', alignItems: 'center', justifyContent: 'center', padding: 20 },
-  card: { width: '100%', maxWidth: 340, padding: 22, alignItems: 'center' },
-  title: { fontSize: 17, fontWeight: '800', marginBottom: 14 },
-  circleFrame: {
-    width: 224,
-    height: 224,
-    borderRadius: 112,
-    borderWidth: 3.5,
-    overflow: 'hidden',
-    backgroundColor: '#000',
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(5,8,16,0.86)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
   },
-  circleVideo: { width: '100%', height: '100%' },
-  btnRow: { flexDirection: 'row', alignItems: 'center', gap: 18, marginTop: 18 },
-  cancelBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: 'rgba(239,68,68,0.16)',
+  card: {
+    width: '100%',
+    maxWidth: 330,
+    padding: 20,
+    alignItems: 'center',
+  },
+  topHeader: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+    position: 'relative',
+  },
+  title: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  flipBtn: {
+    position: 'absolute',
+    right: 0,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255,255,255,0.1)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  snapBtn: {
+  circleFrame: {
+    width: 244,
+    height: 244,
+    borderRadius: 122,
+    borderWidth: 4,
+    overflow: 'hidden',
+    backgroundColor: '#0f172a',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 18,
+    position: 'relative',
+  },
+  nativeCam: {
+    width: '100%',
+    height: '100%',
+  },
+  placeholder: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recBadge: {
+    position: 'absolute',
+    bottom: 12,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 14,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: 'rgba(255,255,255,0.12)',
   },
-  sendBtn: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
+  recDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#ef4444',
+  },
+  recText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  sendingOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  controls: {
+    flexDirection: 'row',
+    gap: 12,
+    width: '100%',
+  },
+  cancelBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 16,
+    backgroundColor: 'rgba(239,68,68,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sendBtn: {
+    flex: 1.4,
+    paddingVertical: 12,
+    borderRadius: 16,
+    flexDirection: 'row',
+    gap: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

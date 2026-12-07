@@ -10,10 +10,10 @@ echo.
 set "ROOT_DIR=%~dp0"
 set "ROOT_DIR=%ROOT_DIR:~0,-1%"
 
-rem 1. Set Java and Android SDK paths
+rem 1. Set Java, Node.js and Android SDK paths
 set "JAVA_HOME=D:\jdk17"
 set "ANDROID_HOME=D:\androidsdk"
-set "PATH=%JAVA_HOME%\bin;%PATH%"
+set "PATH=D:\NodeJs;%JAVA_HOME%\bin;%PATH%"
 
 echo [1/6] Checking build environment...
 if not exist "%JAVA_HOME%\bin\javac.exe" (
@@ -37,20 +37,23 @@ if errorlevel 1 (
 )
 echo.
 
-rem 3. Sync public assets to Android assets
-echo [3/6] Syncing public assets to Android project...
-powershell -NoProfile -Command "Copy-Item -Path '%ROOT_DIR%\public\*' -Destination '%ROOT_DIR%\react-native-android\android\app\src\main\assets\public\' -Recurse -Force"
+rem 3. Python pre-build cleanup & React Hooks/Asset audit
+echo [3/6] Running Python pre-build optimizer...
+if exist "D:\python\python.exe" (
+    "D:\python\python.exe" "%ROOT_DIR%\tools\optimize_mobile_build.py" --pre
+) else (
+    python "%ROOT_DIR%\tools\optimize_mobile_build.py" --pre
+)
 if errorlevel 1 (
-    echo [ERROR] Failed to sync assets.
+    echo [ERROR] Python pre-build check failed.
     exit /b 1
 )
-echo       Assets synced successfully.
 echo.
 
-rem 4. Build APK with Gradle
-echo [4/6] Running Gradle assembleDebug...
+rem 4. Build Release APK with Gradle (R8 + C++17 NDK + single arm64-v8a)
+echo [4/6] Running Gradle assembleRelease...
 pushd "%ROOT_DIR%\react-native-android\android"
-call gradlew.bat assembleDebug
+call gradlew.bat assembleRelease
 set "GRADLE_STATUS=%ERRORLEVEL%"
 popd
 
@@ -59,20 +62,30 @@ if not "%GRADLE_STATUS%"=="0" (
     echo [ERROR] Gradle build failed with code %GRADLE_STATUS%.
     exit /b %GRADLE_STATUS%
 )
-echo       Gradle build finished successfully.
+echo       Gradle Release build finished successfully.
 echo.
 
-rem 5. Copy generated APK to root
-echo [5/6] Copying APK to NonsenseChat.apk...
-set "BUILT_APK=%ROOT_DIR%\react-native-android\android\app\build\outputs\apk\debug\app-debug.apk"
+rem 5. Copy generated APK to root and audit contents
+echo [5/6] Copying Release APK and running post-build audit...
+set "BUILT_APK=%ROOT_DIR%\react-native-android\android\app\build\outputs\apk\release\app-release.apk"
 if not exist "%BUILT_APK%" (
     echo [ERROR] Built APK not found at: %BUILT_APK%
     exit /b 1
 )
 
 copy /Y "%BUILT_APK%" "%ROOT_DIR%\NonsenseChat.apk" >nul
+copy /Y "%BUILT_APK%" "%ROOT_DIR%\react-native-android\nonsense-chat.apk" >nul
 if exist "%ROOT_DIR%\public" (
     copy /Y "%BUILT_APK%" "%ROOT_DIR%\public\NonsenseChat.apk" >nul
+)
+if exist "D:\python\python.exe" (
+    "D:\python\python.exe" "%ROOT_DIR%\tools\optimize_mobile_build.py" --post "%ROOT_DIR%\NonsenseChat.apk"
+) else (
+    python "%ROOT_DIR%\tools\optimize_mobile_build.py" --post "%ROOT_DIR%\NonsenseChat.apk"
+)
+if errorlevel 1 (
+    echo [ERROR] Post-build APK audit failed.
+    exit /b 1
 )
 echo       APK copied to %ROOT_DIR%\NonsenseChat.apk.
 echo.

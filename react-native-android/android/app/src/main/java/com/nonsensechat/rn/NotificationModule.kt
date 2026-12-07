@@ -17,6 +17,7 @@ import android.os.Vibrator
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -36,15 +37,28 @@ class NotificationModule(reactContext: ReactApplicationContext) : ReactContextBa
         @Volatile
         var instance: NotificationModule? = null
 
-        fun emitOpenChatEvent(chatId: String) {
+        @Volatile
+        private var pendingOpenChatId: String? = null
+
+        @Volatile
+        private var pendingOpenMsgId: String? = null
+
+        fun emitOpenChatEvent(chatId: String, msgId: String = "") {
             val reactContext = instance?.reactApplicationContext
             if (reactContext != null && reactContext.hasActiveReactInstance()) {
                 try {
+                    val map = Arguments.createMap().apply {
+                        putString("chatId", chatId)
+                        putString("msgId", msgId)
+                    }
                     reactContext
                         .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-                        .emit("onOpenChat", chatId)
+                        .emit("onOpenChat", map)
+                    return
                 } catch (_: Exception) {}
             }
+            pendingOpenChatId = chatId
+            pendingOpenMsgId = msgId
         }
 
         fun createNotificationChannel(context: Context) {
@@ -75,7 +89,13 @@ class NotificationModule(reactContext: ReactApplicationContext) : ReactContextBa
             }
         }
 
-        fun showNotificationStatic(context: Context, title: String, body: String, chatId: String) {
+        fun showNotificationStatic(
+            context: Context,
+            title: String,
+            body: String,
+            chatId: String,
+            msgId: String = ""
+        ) {
             // Cancel legacy persistent notification 1001 if present
             try {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -125,13 +145,19 @@ class NotificationModule(reactContext: ReactApplicationContext) : ReactContextBa
                 wakeLock?.acquire(3000)
             } catch (_: Exception) {}
 
-            val chatUri = if (chatId.isNotEmpty()) Uri.parse("nonsensechat://chat/$chatId") else null
+            val chatUri = if (chatId.isNotEmpty()) {
+                val base = "nonsensechat://chat/$chatId"
+                Uri.parse(if (msgId.isNotEmpty()) "$base?msgId=${Uri.encode(msgId)}" else base)
+            } else null
             val intent = Intent(context, MainActivity::class.java).apply {
                 action = Intent.ACTION_VIEW
                 if (chatUri != null) data = chatUri
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra("chatId", chatId)
                 putExtra("openChat", chatId)
+                if (msgId.isNotEmpty()) {
+                    putExtra("msgId", msgId)
+                }
             }
 
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -145,9 +171,14 @@ class NotificationModule(reactContext: ReactApplicationContext) : ReactContextBa
             } else {
                 notifIdCounter.incrementAndGet()
             }
+            val requestCode = if (chatId.isNotEmpty()) {
+                (Math.abs("${chatId}_${msgId}".hashCode()) % 100000) + 2000
+            } else {
+                notifId
+            }
             val pendingIntent = PendingIntent.getActivity(
                 context,
-                notifId,
+                requestCode,
                 intent,
                 flags
             )
@@ -192,9 +223,42 @@ class NotificationModule(reactContext: ReactApplicationContext) : ReactContextBa
             val cid = act?.intent?.getStringExtra("chatId")
                 ?: act?.intent?.getStringExtra("openChat")
                 ?: act?.intent?.data?.lastPathSegment
+                ?: pendingOpenChatId
             act?.intent?.removeExtra("chatId")
             act?.intent?.removeExtra("openChat")
+            pendingOpenChatId = null
             promise.resolve(cid)
+        } catch (e: Exception) {
+            promise.resolve(null)
+        }
+    }
+
+    @ReactMethod
+    fun getInitialOpenTarget(promise: Promise) {
+        try {
+            val act = currentActivity
+            val cid = act?.intent?.getStringExtra("chatId")
+                ?: act?.intent?.getStringExtra("openChat")
+                ?: act?.intent?.data?.lastPathSegment
+                ?: pendingOpenChatId
+            val mid = act?.intent?.getStringExtra("msgId")
+                ?: act?.intent?.data?.getQueryParameter("msgId")
+                ?: pendingOpenMsgId
+                ?: ""
+            act?.intent?.removeExtra("chatId")
+            act?.intent?.removeExtra("openChat")
+            act?.intent?.removeExtra("msgId")
+            pendingOpenChatId = null
+            pendingOpenMsgId = null
+            if (!cid.isNullOrEmpty()) {
+                val map = Arguments.createMap().apply {
+                    putString("chatId", cid)
+                    putString("msgId", mid)
+                }
+                promise.resolve(map)
+            } else {
+                promise.resolve(null)
+            }
         } catch (e: Exception) {
             promise.resolve(null)
         }
@@ -290,7 +354,12 @@ class NotificationModule(reactContext: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun showNotification(title: String, body: String, chatId: String) {
-        showNotificationStatic(reactApplicationContext, title, body, chatId)
+        showNotificationStatic(reactApplicationContext, title, body, chatId, "")
+    }
+
+    @ReactMethod
+    fun showLocalMessageNotification(title: String, body: String, chatId: String, msgId: String) {
+        showNotificationStatic(reactApplicationContext, title, body, chatId, msgId)
     }
 
     @ReactMethod

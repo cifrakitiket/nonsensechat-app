@@ -12,6 +12,7 @@ import {
   ScrollView,
   ActivityIndicator,
   Animated,
+  NativeModules,
   PanResponder,
   useWindowDimensions,
 } from 'react-native';
@@ -364,9 +365,14 @@ export default function ChatsScreen({ navigation }: any) {
 
         if (q) {
           const info = getChatDisplay(c);
+          const nativeMatch = NativeModules.NativeCoreModule?.fastSearchMatchSync;
+          const lastText = stripHtml(c.lastMsg);
+          if (typeof nativeMatch === 'function') {
+            return nativeMatch(info.name, q) || nativeMatch(lastText, q);
+          }
           return (
             info.name.toLowerCase().includes(q) ||
-            stripHtml(c.lastMsg).toLowerCase().includes(q)
+            lastText.toLowerCase().includes(q)
           );
         }
         return true;
@@ -560,7 +566,7 @@ export default function ChatsScreen({ navigation }: any) {
           <GlassCard radius={RADII.PILL} strong style={styles.headerPill}>
             <View style={styles.logoRow}>
               <Image
-                source={require('../../android/app/src/main/assets/public/logo.png')}
+                source={require('../assets/logo.png')}
                 style={styles.headerLogo}
               />
               <Text style={[styles.headerTitle, { color: appTheme.text }]} numberOfLines={1}>
@@ -604,7 +610,7 @@ export default function ChatsScreen({ navigation }: any) {
                 onPress={() => navigation.navigate('PirozhkiStore', { initialTab: 'buy' })}
               >
                 <Image
-                  source={require('../../android/app/src/main/assets/public/pirozhok.png')}
+                  source={require('../assets/pirozhok.png')}
                   style={styles.pirozhokIcon}
                 />
                 <Text style={styles.pirozhkiCount}>
@@ -627,14 +633,6 @@ export default function ChatsScreen({ navigation }: any) {
                   <Text style={{ fontSize: 12, color: appTheme.accent, fontWeight: '900' }}>✓✓</Text>
                 </ScalePressable>
               )}
-
-              <ScalePressable
-                haptic
-                style={[styles.headerIconBtn, { backgroundColor: appTheme.accentSoft }]}
-                onPress={() => navigation.navigate('SuperApp')}
-              >
-                <Text style={{ fontSize: 16 }}>🚀</Text>
-              </ScalePressable>
             </View>
           </GlassCard>
         </View>
@@ -1420,7 +1418,12 @@ export default function ChatsScreen({ navigation }: any) {
           visible={showGlobalSearch}
           onClose={() => setShowGlobalSearch(false)}
           onOpenChatMessage={(cid, cname, mid) =>
-            navigation.navigate('ChatRoom', { chatId: cid, name: cname, jumpToMsgId: mid })
+            navigation.navigate('ChatRoom', {
+              chatId: cid,
+              name: cname,
+              jumpToMsgId: mid || '',
+              jumpNonce: Date.now(),
+            })
           }
           onOpenUser={(uid) => navigation.navigate('UserProfile', { uid })}
         />

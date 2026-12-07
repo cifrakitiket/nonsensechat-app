@@ -93,7 +93,7 @@ export default function AuthScreen() {
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <GlassCard radius={RADII.CARD} strong style={styles.card}>
             <Image
-              source={require('../../android/app/src/main/assets/public/logo.png')}
+              source={require('../assets/logo.png')}
               style={styles.logo}
             />
             <Text style={[styles.title, { color: appTheme.text }]}>

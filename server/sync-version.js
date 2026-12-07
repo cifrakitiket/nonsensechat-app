@@ -16,9 +16,14 @@ function syncVersion(customVersion) {
 
   if (!version) version = '2.9.7';
 
-  // Extract numeric code e.g. "2.9.7" -> 297
-  const digits = version.replace(/[^0-9]/g, '');
-  const versionCode = parseInt(digits, 10) || 297;
+  // Compute semantic versionCode: major*1000 + minor*100 + patch (e.g. "3.1.7" -> 3107)
+  const parts = String(version)
+    .split('.')
+    .map((n) => parseInt(n.replace(/[^0-9]/g, ''), 10) || 0);
+  const versionCode =
+    parts.length >= 2
+      ? parts[0] * 1000 + parts[1] * 100 + (parts[2] || 0)
+      : parseInt(version.replace(/[^0-9]/g, ''), 10) || 3107;
 
   console.log(`[Version Sync] Target Version: ${version} (versionCode: ${versionCode})`);
 
@@ -61,6 +66,22 @@ function syncVersion(customVersion) {
     gradle = gradle.replace(/versionName\s+["'][^"']+["']/, `versionName "${version}"`);
     fs.writeFileSync(gradlePath, gradle, 'utf8');
     console.log(`[Version Sync] Updated build.gradle (versionCode ${versionCode}, versionName "${version}")`);
+  }
+
+  // 3b. Update react-native-android/src/constants/catalogs.ts
+  const catalogsPath = path.join(rootDir, 'react-native-android', 'src', 'constants', 'catalogs.ts');
+  if (fs.existsSync(catalogsPath)) {
+    let catalogs = fs.readFileSync(catalogsPath, 'utf8');
+    catalogs = catalogs.replace(
+      /export const APP_VERSION\s*=\s*['"][^'"]+['"];/,
+      `export const APP_VERSION = '${version}';`
+    );
+    catalogs = catalogs.replace(
+      /export const APP_VERSION_CODE\s*=\s*\d+;/,
+      `export const APP_VERSION_CODE = ${versionCode};`
+    );
+    fs.writeFileSync(catalogsPath, catalogs, 'utf8');
+    console.log(`[Version Sync] Updated catalogs.ts (APP_VERSION='${version}', APP_VERSION_CODE=${versionCode})`);
   }
 
   // 4. Update public/apk-version.json

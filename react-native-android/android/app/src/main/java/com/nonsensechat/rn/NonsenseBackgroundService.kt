@@ -141,13 +141,15 @@ class NonsenseBackgroundService : Service() {
 
                     // If message is new and not sent by current user
                     if (msgAt > prevAt && msgUid != uid && msgAt >= (serviceStartTime - 5000)) {
+                        val lastMsgId = snapshot.child("lastMsgId").getValue(String::class.java) ?: ""
                         val cleanBody = rawMsg.replace(Regex("<[^>]+>"), "").trim()
                         val preview = if (cleanBody.isNotEmpty()) cleanBody else "Новое сообщение"
                         NotificationModule.showNotificationStatic(
                             applicationContext,
                             chatName,
                             preview,
-                            cid
+                            cid,
+                            lastMsgId
                         )
                     }
                 }

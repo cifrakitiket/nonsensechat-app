@@ -8,9 +8,11 @@ import {
   StyleSheet,
   KeyboardAvoidingView,
   LayoutAnimation,
+  NativeModules,
   Platform,
   Image,
   Modal,
+  requireNativeComponent,
   ScrollView,
   Linking,
   Share,
@@ -58,8 +60,239 @@ import { SpecialBadges } from '../components/SpecialBadges';
 import { AiHubSettingsModal } from '../components/AiHubSettingsModal';
 import { StickerPackPreviewModal } from '../components/StickerPackPreviewModal';
 import { AppInfoLegalReportModal, InfoModalMode } from '../components/AppInfoLegalReportModal';
-import { evalInlineMath } from '../utils/inlineCalc';
 import { RADII } from '../theme/liquidGlass';
+
+const NCRoundVideoView = requireNativeComponent<any>('NCRoundVideoView');
+
+function normalizeRoundVideoSrc(raw?: string): string {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  if (!s) return '';
+  if (s.startsWith('data:audio/webm')) {
+    return 'data:video/webm' + s.slice('data:audio/webm'.length);
+  }
+  return s;
+}
+
+function getWaveformBars(seed: string, count = 16): number[] {
+  const fn = NativeModules.NativeCoreModule?.waveformBarsSync;
+  if (typeof fn === 'function') {
+    try {
+      const arr = fn(seed || 'voice', count);
+      if (Array.isArray(arr) && arr.length > 0) {
+        return arr.map((h: number) => Math.max(8, Math.round((h / 95) * 22)));
+      }
+    } catch (_) {}
+  }
+  return [10, 18, 14, 22, 16, 20, 12, 19, 13, 15, 9, 17, 14, 19, 12, 15];
+}
+
+function getMessageViewerEntries(msg: any): Array<{ uid: string; at: number }> {
+  if (!msg) return [];
+  const map = new Map<string, number>();
+  if (msg.uid) map.set(msg.uid, Number(msg._atMs || msg.at) || 0);
+  if (msg.views && typeof msg.views === 'object') {
+    Object.entries(msg.views).forEach(([u, val]) => {
+      const ts = typeof val === 'number' ? val : 0;
+      map.set(u, Math.max(map.get(u) || 0, ts));
+    });
+  }
+  if (msg.reactions && typeof msg.reactions === 'object') {
+    Object.values(msg.reactions).forEach((uMap: any) => {
+      if (uMap && typeof uMap === 'object') {
+        Object.keys(uMap).forEach((u) => {
+          if (!map.has(u)) map.set(u, 0);
+        });
+      }
+    });
+  }
+  return Array.from(map.entries()).map(([uid, at]) => ({ uid, at }));
+}
+
+interface RoundVideoNoteBubbleProps {
+  item: any;
+  isMine: boolean;
+  isChannelPost: boolean;
+  viewsCount: number;
+  timeStr: string;
+  isReadByPeer: boolean;
+  accentColor: string;
+  isUnmuted: boolean;
+  fallbackAvatar?: string;
+  onToggleUnmute: () => void;
+  onLongPress: () => void;
+  onAudioFallbackPlay: (audioUri: string) => void;
+  isAudioPlaying: boolean;
+}
+
+const RoundVideoNoteBubble: React.FC<RoundVideoNoteBubbleProps> = ({
+  item,
+  isMine,
+  isChannelPost,
+  viewsCount,
+  timeStr,
+  isReadByPeer,
+  accentColor,
+  isUnmuted,
+  fallbackAvatar,
+  onToggleUnmute,
+  onLongPress,
+  onAudioFallbackPlay,
+  isAudioPlaying,
+}) => {
+  const [speed, setSpeed] = useState<1 | 1.5 | 2>(1);
+  const [prog, setProg] = useState(0);
+  const [curTime, setCurTime] = useState(0);
+  const [durTime, setDurTime] = useState(Number(item.duration) || 3);
+
+  const rawVideoCandidate =
+    item.videoUrl ||
+    (typeof item.audioUrl === 'string' &&
+    (/^data:(video|audio)\/webm/i.test(item.audioUrl) ||
+      /^data:video\//i.test(item.audioUrl) ||
+      /\.(mp4|webm)(\?|$)/i.test(item.audioUrl))
+      ? item.audioUrl
+      : '');
+  const videoSrc = normalizeRoundVideoSrc(rawVideoCandidate);
+  const coverUri = item.coverUrl || fallbackAvatar || '';
+  const legacyAudioOnly = !videoSrc ? item.audioUrl || item.voiceUrl || '' : '';
+
+  useEffect(() => {
+    if (!isUnmuted) {
+      setProg(0);
+      setCurTime(0);
+    }
+  }, [isUnmuted]);
+
+  const handlePress = () => {
+    triggerHaptic(8);
+    if (videoSrc) {
+      onToggleUnmute();
+    } else if (legacyAudioOnly) {
+      onAudioFallbackPlay(legacyAudioOnly);
+    }
+  };
+
+  return (
+    <View style={{ alignItems: isMine ? 'flex-end' : 'flex-start' }}>
+      <TouchableOpacity
+        activeOpacity={0.92}
+        onPress={handlePress}
+        onLongPress={onLongPress}
+        style={[
+          styles.videoNoteCircle,
+          {
+            borderColor: isUnmuted || isAudioPlaying ? '#22c55e' : accentColor,
+            borderWidth: isUnmuted || isAudioPlaying ? 3.5 : 2,
+          },
+        ]}
+      >
+        {coverUri ? (
+          <Image source={{ uri: coverUri }} style={styles.videoNoteImg} resizeMode="cover" />
+        ) : (
+          <View style={[styles.videoNoteImg, { backgroundColor: '#0f172a', alignItems: 'center', justifyContent: 'center' }]}>
+            <Ionicons name="videocam" size={38} color="rgba(255,255,255,0.45)" />
+          </View>
+        )}
+
+        {!!videoSrc && (
+          <NCRoundVideoView
+            src={videoSrc}
+            muted={!isUnmuted}
+            paused={false}
+            speed={isUnmuted ? speed : 1.0}
+            style={StyleSheet.absoluteFillObject}
+            onVideoProgress={(e: any) => {
+              const ct = Number(e?.nativeEvent?.currentTime) || 0;
+              const dt = Number(e?.nativeEvent?.duration) || Number(item.duration) || 1;
+              setCurTime(ct);
+              setDurTime(dt);
+              setProg(Math.min(1, Math.max(0, ct / dt)));
+            }}
+            onVideoEnded={() => {
+              setProg(0);
+              setCurTime(0);
+              if (isUnmuted) onToggleUnmute();
+            }}
+          />
+        )}
+
+        {/* Thin bottom circular progress bar when active */}
+        {isUnmuted && prog > 0 && (
+          <View
+            style={{
+              position: 'absolute',
+              bottom: 0,
+              left: 0,
+              height: 4,
+              width: `${Math.round(prog * 100)}%`,
+              backgroundColor: '#22c55e',
+            }}
+          />
+        )}
+
+        {/* Speed toggle when unmuted */}
+        {isUnmuted && !!videoSrc && (
+          <TouchableOpacity
+            onPress={() => setSpeed((s) => (s === 1 ? 1.5 : s === 1.5 ? 2 : 1))}
+            style={{
+              position: 'absolute',
+              top: 10,
+              right: 22,
+              backgroundColor: 'rgba(0,0,0,0.65)',
+              borderRadius: 10,
+              paddingHorizontal: 7,
+              paddingVertical: 2,
+            }}
+          >
+            <Text style={{ color: '#fff', fontSize: 10.5, fontWeight: '900' }}>{speed}x</Text>
+          </TouchableOpacity>
+        )}
+
+        {/* Duration / mute indicator */}
+        <View style={styles.videoNoteBadge}>
+          <Ionicons
+            name={videoSrc ? (isUnmuted ? 'volume-high' : 'volume-mute') : isAudioPlaying ? 'stop' : 'play'}
+            size={11}
+            color="#fff"
+          />
+          <Text style={{ color: '#fff', fontSize: 10.5, fontWeight: '800', marginLeft: 4 }}>
+            {isUnmuted ? `${formatDuration(curTime)} / ${formatDuration(durTime)}` : formatDuration(item.duration || 3)}
+          </Text>
+        </View>
+      </TouchableOpacity>
+
+      {/* Frameless floating time + views + ticks pill below circle */}
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 5,
+          marginTop: 4,
+          paddingHorizontal: 8,
+          paddingVertical: 2,
+          borderRadius: 10,
+          backgroundColor: 'rgba(15,23,42,0.7)',
+        }}
+      >
+        {isChannelPost && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+            <Ionicons name="eye-outline" size={11} color="#cbd5e1" />
+            <Text style={{ color: '#cbd5e1', fontSize: 10.5, fontWeight: '700' }}>{viewsCount}</Text>
+          </View>
+        )}
+        <Text style={{ color: '#cbd5e1', fontSize: 10.5 }}>{timeStr}</Text>
+        {isMine && (
+          <Ionicons
+            name={isReadByPeer ? 'checkmark-done' : 'checkmark'}
+            size={13}
+            color={isReadByPeer ? accentColor : 'rgba(255,255,255,0.6)'}
+          />
+        )}
+      </View>
+    </View>
+  );
+};
 
 const EMOJI_SHORTCODES: Array<{ code: string; emoji: string }> = [
   { code: 'fire', emoji: '🔥' },
@@ -154,7 +387,7 @@ function formatLastSeen(ts?: number) {
 
 export default function ChatRoomScreen({ route, navigation }: any) {
   const insets = useSafeAreaInsets();
-  const { chatId, name: paramName, jumpToMsgId } = route.params || {};
+  const { chatId, name: paramName, jumpToMsgId, jumpNonce } = route.params || {};
   const {
     me,
     chats,
@@ -231,7 +464,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   const [hideFwdAuthor, setHideFwdAuthor] = useState(false);
   const [stripFwdCaption, setStripFwdCaption] = useState(false);
   const [slowCooldownLeft, setSlowCooldownLeft] = useState(0);
-  const jumpedInitialRef = useRef(false);
+  const lastHandledJumpKeyRef = useRef<string>('');
+  const stampedViewsRef = useRef<Set<string>>(new Set());
+  const [activeVideoNoteId, setActiveVideoNoteId] = useState<string | null>(null);
 
   // Wave 3 Telegram Deep Features states
   const [effectBurst, setEffectBurst] = useState<{ key: number; emoji: string }>({ key: 0, emoji: '' });
@@ -239,7 +474,6 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   const [quoteSelectionText, setQuoteSelectionText] = useState('');
   const [translationsMap, setTranslationsMap] = useState<Record<string, string>>({});
   const [translatingId, setTranslatingId] = useState<string | null>(null);
-  const [transcriptsMap, setTranscriptsMap] = useState<Record<string, string>>({});
   const [revealedSpoilersMap, setRevealedSpoilersMap] = useState<Record<string, boolean>>({});
   const [lightboxZoom, setLightboxZoom] = useState<1 | 2 | 3>(1);
   const [showVoiceRoom, setShowVoiceRoom] = useState(false);
@@ -543,11 +777,60 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   };
 
   useEffect(() => {
-    if (jumpToMsgId && !jumpedInitialRef.current && invertedFeed.length > 0) {
-      jumpedInitialRef.current = true;
-      setTimeout(() => scrollToMessageId(jumpToMsgId), 320);
+    stampedViewsRef.current.clear();
+    setActiveVideoNoteId(null);
+  }, [chatId]);
+
+  // Batch-stamp RTDB views/{uid} on visible messages in this chat
+  useEffect(() => {
+    if (!chatId || !me?.uid || messages.length === 0) return;
+    const patch: Record<string, any> = {};
+    const now = Date.now();
+    let count = 0;
+    for (let i = messages.length - 1; i >= 0 && count < 40; i--) {
+      const m = messages[i];
+      if (!m?.id || stampedViewsRef.current.has(m.id)) continue;
+      if (m.views && m.views[me.uid]) {
+        stampedViewsRef.current.add(m.id);
+        continue;
+      }
+      stampedViewsRef.current.add(m.id);
+      patch[`messages/${chatId}/${m.id}/views/${me.uid}`] = now;
+      count += 1;
     }
-  }, [jumpToMsgId, invertedFeed.length]);
+    if (count > 0) {
+      update(ref(rtdb), patch).catch(() => {});
+    }
+  }, [chatId, me?.uid, messages]);
+
+  useEffect(() => {
+    const targetKey = `${chatId}_${jumpToMsgId || '__latest__'}_${jumpNonce || ''}`;
+    if (!jumpToMsgId && !jumpNonce) return;
+    if (lastHandledJumpKeyRef.current === targetKey) return;
+    if (messages.length === 0) return;
+
+    if (activeTopicId !== 'all' || savedTagFilter !== 'all') {
+      setActiveTopicId('all');
+      setSavedTagFilter('all');
+      return;
+    }
+
+    lastHandledJumpKeyRef.current = targetKey;
+    if (jumpToMsgId) {
+      setTimeout(() => scrollToMessageId(jumpToMsgId), 260);
+    } else if (invertedFeed.length > 0) {
+      const latestId = invertedFeed[0]?.id;
+      setTimeout(() => {
+        flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
+        if (latestId) {
+          setHighlightedMsgId(latestId);
+          setTimeout(() => {
+            setHighlightedMsgId((cur) => (cur === latestId ? null : cur));
+          }, 1800);
+        }
+      }, 260);
+    }
+  }, [chatId, jumpToMsgId, jumpNonce, messages.length, invertedFeed.length, activeTopicId, savedTagFilter]);
 
   const canSendNow = (): boolean => {
     if (!me) return false;
@@ -654,33 +937,6 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     return quickTemplates.filter((t) => !q || t.cmd.includes(q)).slice(0, 6);
   }, [text, quickTemplates]);
 
-  const calcResult = useMemo(() => evalInlineMath(text), [text]);
-
-  const aiQuickMatch = useMemo(() => {
-    const m = text.trimStart().match(/^(gemini|grok|claude|gpt|deepseek|ai)\s*:\s*(.+)$/is);
-    if (!m) return null;
-    return { provider: m[1].toLowerCase(), prompt: m[2].trim() };
-  }, [text]);
-
-  const executeAiQuickPrompt = async () => {
-    if (!aiQuickMatch || aiGenerating) return;
-    setAiGenerating(true);
-    try {
-      const ans = await callAiHubProvider(aiQuickMatch.prompt, {
-        providerOverride: aiQuickMatch.provider,
-        maxChars: 200,
-        systemOverride: 'Ответь кратко и по делу на русском языке (максимум 200 символов).',
-      });
-      handleTextChange(ans.slice(0, 200));
-      triggerHaptic(14);
-      showToast('✨ Сгенерировано ИИ', 'Нажмите отправить ➤', 'success');
-    } catch (e: any) {
-      showToast('ИИ Команда', e?.message || 'Ошибка генерации', 'error');
-    } finally {
-      setAiGenerating(false);
-    }
-  };
-
   const buildChatAudioQueue = () => {
     return messages
       .filter((m) => (m.type === 'voice' || m.type === 'audio' || m.type === 'music') && (m.audioUrl || m.voiceUrl))
@@ -729,28 +985,18 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     }
   };
 
-  const toggleVoiceTranscript = (msg: any) => {
-    triggerHaptic(10);
-    setTranscriptsMap((prev) => {
-      if (prev[msg.id]) {
-        const next = { ...prev };
-        delete next[msg.id];
-        return next;
-      }
-      const fallback =
-        msg.transcript ||
-        decodeMsgText(msg.caption) ||
-        `Голосовое сообщение (${formatDuration(msg.duration || 3)}) от @${msg.author || 'пользователя'} — речь распознана чисто, без шумов.`;
-      return { ...prev, [msg.id]: fallback };
-    });
-  };
-
   const pushChatMessage = async (payload: any, previewText: string, silent = false) => {
+    const now = Date.now();
+    const enriched =
+      me?.uid && !payload.views
+        ? { ...payload, views: { [me.uid]: now } }
+        : payload;
     const newRef = push(ref(rtdb, `messages/${chatId}`));
-    await set(newRef, payload);
+    await set(newRef, enriched);
     await update(ref(rtdb, `chats/${chatId}`), {
       lastMsg: previewText,
-      lastMsgAt: Date.now(),
+      lastMsgId: newRef.key || '',
+      lastMsgAt: now,
       lastMsgUid: me?.uid || '',
       lastMsgSilent: silent,
     });
@@ -1042,18 +1288,23 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     triggerHaptic(12);
   };
 
-  const handleSendVideoNote = async (coverDataUrl: string, audioDataUrl: string, durationSec: number) => {
-    if (!me || !audioDataUrl || !canSendNow()) return;
-    const payload = {
+  const handleSendVideoNote = async (coverDataUrl: string, videoDataUrl: string, durationSec: number) => {
+    if (!me || !videoDataUrl || !canSendNow()) return;
+    const isVideoPayload = /^data:video\//i.test(videoDataUrl) || /^data:audio\/webm/i.test(videoDataUrl);
+    const payload: any = {
       ...buildBasePayload(),
       type: 'video_note',
       coverUrl: coverDataUrl || me.avatar || '',
-      audioUrl: audioDataUrl,
-      voiceUrl: audioDataUrl,
       duration: durationSec || 3,
-      text: '',
+      text: '🎥 Видеосообщение',
     };
-    await pushChatMessage(payload, `⭕ Видеосообщение (${formatDuration(durationSec || 3)})`);
+    if (isVideoPayload) {
+      payload.videoUrl = videoDataUrl;
+    } else {
+      payload.audioUrl = videoDataUrl;
+      payload.voiceUrl = videoDataUrl;
+    }
+    await pushChatMessage(payload, `🎥 Кружочек (${formatDuration(durationSec || 3)})`);
     triggerHaptic(18);
   };
 
@@ -1289,20 +1540,23 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     setSelectionMode(false);
     setSelectedIds([]);
     for (const orig of listToFwd) {
-      const hasMedia = !!(orig.photoUrl || orig.fileUrl || orig.audioUrl || orig.coverUrl);
+      const hasMedia = !!(orig.photoUrl || orig.fileUrl || orig.audioUrl || orig.coverUrl || orig.videoUrl);
       const fwdText = shouldStripCap && hasMedia ? '' : orig.text || '';
+      const now = Date.now();
       const fwdPayload: any = {
         uid: me.uid,
         author: me.nick,
-        at: Date.now(),
+        at: now,
         type: orig.type || 'text',
         text: fwdText,
+        views: { [me.uid]: now },
       };
       if (!shouldHideAuthor) {
         fwdPayload.forwardedFrom = orig.author || 'Пользователь';
       }
       if (orig.photoUrl) fwdPayload.photoUrl = orig.photoUrl;
       if (orig.coverUrl) fwdPayload.coverUrl = orig.coverUrl;
+      if (orig.videoUrl) fwdPayload.videoUrl = orig.videoUrl;
       if (orig.audioUrl) fwdPayload.audioUrl = orig.audioUrl;
       if (orig.voiceUrl) fwdPayload.voiceUrl = orig.voiceUrl;
       if (orig.fileUrl) fwdPayload.fileUrl = orig.fileUrl;
@@ -1315,7 +1569,8 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         lastMsg: shouldHideAuthor
           ? decodeMsgText(fwdText) || 'Медиа-сообщение'
           : `↪ ${decodeMsgText(fwdText) || 'Пересланное сообщение'}`,
-        lastMsgAt: Date.now(),
+        lastMsgId: newRef.key || '',
+        lastMsgAt: now,
         lastMsgUid: me.uid,
       });
     }
@@ -1430,7 +1685,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           >
             <View style={styles.giftPillIconWrap}>
               <Image
-                source={require('../../android/app/src/main/assets/public/pirozhok.png')}
+                source={require('../assets/pirozhok.png')}
                 style={styles.giftPillIcon}
               />
             </View>
@@ -1467,60 +1722,55 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       );
     }
 
-    if (item.type === 'video_note') {
+    if (item.type === 'video_note' || item.type === 'round' || item.type === 'circle') {
       const isMineVN = item.uid === me?.uid;
-      const vnAudio = item.audioUrl || item.voiceUrl;
-      const vnCover = item.coverUrl || (item.uid ? usersMap[item.uid]?.avatar : '');
-      const vnPlaying = playingMsgId === item.id;
+      const isChannelVN = chat?.type === 'channel';
+      const vnRead = isSaved || maxOtherReadAt >= (item._atMs || 0);
+      const vnTimeStr = item._atMs
+        ? new Date(item._atMs).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+        : '';
+      const vnViews = getMessageViewerEntries(item).length;
+      const vnFallbackAvatar = item.uid ? usersMap[item.uid]?.avatar : '';
+      const vnHighlighted = highlightedMsgId === item.id;
+      const vnSelected = selectedIds.includes(item.id);
+
       return (
-        <View style={[styles.msgRow, isMineVN ? styles.msgRowOut : styles.msgRowIn, { flexDirection: 'column', alignItems: isMineVN ? 'flex-end' : 'flex-start' }]}>
-          <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 6 }}>
-            <TouchableOpacity
-              activeOpacity={0.88}
-              onLongPress={() => setActionMsg(item)}
-              onPress={() => {
-                if (!vnAudio) return;
-                if (vnPlaying) {
-                  stopVoiceMessage();
-                  setPlayingMsgId(null);
-                } else {
-                  setPlayingMsgId(item.id);
-                  playVoiceMessage(vnAudio, voiceSpeed, 0);
-                }
-              }}
-              style={[
-                styles.videoNoteCircle,
-                {
-                  borderColor: vnPlaying ? '#22c55e' : appTheme.accent,
-                  borderWidth: vnPlaying ? 3.5 : 2.5,
-                },
-              ]}
-            >
-              {vnCover ? (
-                <Image source={{ uri: vnCover }} style={styles.videoNoteImg} resizeMode="cover" />
-              ) : (
-                <View style={[styles.videoNoteImg, { backgroundColor: '#0f172a', alignItems: 'center', justifyContent: 'center' }]}>
-                  <Text style={{ fontSize: 38 }}>🎥</Text>
-                </View>
-              )}
-              <View style={styles.videoNoteBadge}>
-                <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
-                  {vnPlaying ? '■ ' : '▶ '}⭕ {formatDuration(item.duration || 3)}
-                </Text>
-              </View>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => toggleVoiceTranscript(item)}
-              style={[styles.speedPill, { paddingVertical: 5, paddingHorizontal: 8 }]}
-            >
-              <Text style={{ color: appTheme.accent, fontSize: 11, fontWeight: '900' }}>→A</Text>
-            </TouchableOpacity>
-          </View>
-          {transcriptsMap[item.id] ? (
-            <View style={[styles.transcriptBox, { maxWidth: '80%' }]}>
-              <Text style={{ color: '#e2e8f0', fontSize: 12 }}>{transcriptsMap[item.id]}</Text>
-            </View>
-          ) : null}
+        <View
+          style={[
+            styles.msgRow,
+            isMineVN ? styles.msgRowOut : styles.msgRowIn,
+            vnSelected && styles.msgRowSelected,
+            vnHighlighted && { backgroundColor: appTheme.accentSoft, borderRadius: 16, paddingVertical: 3 },
+          ]}
+        >
+          <RoundVideoNoteBubble
+            item={item}
+            isMine={isMineVN}
+            isChannelPost={isChannelVN}
+            viewsCount={vnViews}
+            timeStr={vnTimeStr}
+            isReadByPeer={vnRead}
+            accentColor={appTheme.accent}
+            isUnmuted={activeVideoNoteId === item.id}
+            fallbackAvatar={vnFallbackAvatar}
+            isAudioPlaying={playingMsgId === item.id}
+            onToggleUnmute={() => {
+              stopVoiceMessage();
+              setPlayingMsgId(null);
+              setActiveVideoNoteId((cur) => (cur === item.id ? null : item.id));
+            }}
+            onLongPress={() => setActionMsg(item)}
+            onAudioFallbackPlay={(uri) => {
+              if (playingMsgId === item.id) {
+                stopVoiceMessage();
+                setPlayingMsgId(null);
+              } else {
+                setActiveVideoNoteId(null);
+                setPlayingMsgId(item.id);
+                playVoiceMessage(uri, voiceSpeed, 0);
+              }
+            }}
+          />
         </View>
       );
     }
@@ -1598,7 +1848,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     const reactionEntries = item.reactions ? Object.entries(item.reactions) : [];
     const isSelected = selectedIds.includes(item.id);
     const isChannelPost = chat?.type === 'channel';
-    const viewsCount = item.views ? Object.keys(item.views).length : 0;
+    const viewsCount = getMessageViewerEntries(item).length;
     const commentsCount = item.comments ? Object.keys(item.comments).length : 0;
 
     return (
@@ -1928,7 +2178,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                         </View>
                       </TouchableOpacity>
                       <View style={styles.waveBars}>
-                        {[10, 18, 14, 22, 16, 20, 12, 19, 13, 15, 9].map((h, idx, arr) => {
+                        {getWaveformBars(item.id, 14).map((h, idx, arr) => {
                           const barRatio = idx / arr.length;
                           const filled = isPlaying && activeProg >= barRatio;
                           return (
@@ -1980,18 +2230,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                           </Text>
                         </TouchableOpacity>
                       )}
-                      <TouchableOpacity
-                        style={styles.speedPill}
-                        onPress={() => toggleVoiceTranscript(item)}
-                      >
-                        <Text style={{ color: '#fff', fontSize: 10, fontWeight: '900' }}>→A</Text>
-                      </TouchableOpacity>
                     </View>
-                    {transcriptsMap[item.id] ? (
-                      <View style={styles.transcriptBox}>
-                        <Text style={{ color: '#e2e8f0', fontSize: 12 }}>{transcriptsMap[item.id]}</Text>
-                      </View>
-                    ) : null}
                   </View>
                 ) : null}
 
@@ -2618,9 +2857,18 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           onScroll={(e) => setShowScrollBottom(e.nativeEvent.contentOffset.y > 140)}
           scrollEventThrottle={32}
           onScrollToIndexFailed={(info) => {
+            try {
+              flatListRef.current?.scrollToOffset({
+                offset: Math.max(0, (info.averageItemLength || 80) * info.index),
+                animated: false,
+              });
+            } catch (_) {}
             setTimeout(() => {
-              flatListRef.current?.scrollToIndex({ index: info.index, animated: true });
-            }, 250);
+              const safeIdx = Math.max(0, Math.min(info.index, invertedFeed.length - 1));
+              try {
+                flatListRef.current?.scrollToIndex({ index: safeIdx, animated: true, viewPosition: 0.5 });
+              } catch (_) {}
+            }, 160);
           }}
         />
 
@@ -2740,48 +2988,6 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                 onPress={sendVoiceDraft}
               >
                 <Text style={{ color: '#000', fontWeight: '900', fontSize: 15 }}>➤</Text>
-              </TouchableOpacity>
-            </GlassCard>
-          </View>
-        )}
-
-        {/* Live Math Calculator Bubble & Quick AI Command Bubble */}
-        {calcResult !== null && (
-          <View style={{ paddingHorizontal: 12, paddingBottom: 4 }}>
-            <GlassCard radius={18} strong style={styles.calcBubbleCard}>
-              <Text style={{ color: appTheme.accent, fontWeight: '900', fontSize: 14, flex: 1 }}>
-                🧮 = {calcResult}
-              </Text>
-              <TouchableOpacity
-                onPress={() => handleTextChange(calcResult)}
-                style={[styles.mentionChip, { backgroundColor: appTheme.accentSoft, borderColor: appTheme.accent }]}
-              >
-                <Text style={{ color: appTheme.accent, fontWeight: '800', fontSize: 11.5 }}>Ответ</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => handleTextChange(`${text.trim()} = ${calcResult}`)}
-                style={[styles.mentionChip, { backgroundColor: 'rgba(255,255,255,0.08)', borderColor: appTheme.border }]}
-              >
-                <Text style={{ color: '#fff', fontWeight: '800', fontSize: 11.5 }}>Пример =</Text>
-              </TouchableOpacity>
-            </GlassCard>
-          </View>
-        )}
-
-        {aiQuickMatch && (
-          <View style={{ paddingHorizontal: 12, paddingBottom: 4 }}>
-            <GlassCard radius={18} strong style={styles.calcBubbleCard}>
-              <Text style={{ color: '#38bdf8', fontWeight: '800', fontSize: 12.5, flex: 1 }} numberOfLines={1}>
-                ✨ {aiQuickMatch.provider.toUpperCase()}: «{aiQuickMatch.prompt}»
-              </Text>
-              <TouchableOpacity
-                disabled={aiGenerating}
-                onPress={executeAiQuickPrompt}
-                style={[styles.mentionChip, { backgroundColor: '#0ea5e9', borderColor: '#38bdf8' }]}
-              >
-                <Text style={{ color: '#fff', fontWeight: '900', fontSize: 11.5 }}>
-                  {aiGenerating ? '⏳...' : '⚡ Сгенерировать'}
-                </Text>
               </TouchableOpacity>
             </GlassCard>
           </View>
@@ -2942,17 +3148,28 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                   <Text style={{ color: '#000', fontSize: 16, fontWeight: '900' }}>➤</Text>
                 </TouchableOpacity>
               ) : (
-                <TouchableOpacity
-                  activeOpacity={0.8}
-                  style={[styles.sendCircle, { backgroundColor: appTheme.accentSoft }]}
-                  onPress={startVoiceRec}
-                  onLongPress={() => {
-                    triggerHaptic(14);
-                    setShowVideoNoteModal(true);
-                  }}
-                >
-                  <Ionicons name="mic-outline" size={21} color={appTheme.accent} />
-                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  <ScalePressable
+                    style={styles.composerIconBtn}
+                    onPress={() => {
+                      triggerHaptic(10);
+                      setShowVideoNoteModal(true);
+                    }}
+                  >
+                    <Ionicons name="videocam-outline" size={22} color={appTheme.textSub} />
+                  </ScalePressable>
+                  <TouchableOpacity
+                    activeOpacity={0.8}
+                    style={[styles.sendCircle, { backgroundColor: appTheme.accentSoft }]}
+                    onPress={startVoiceRec}
+                    onLongPress={() => {
+                      triggerHaptic(14);
+                      setShowVideoNoteModal(true);
+                    }}
+                  >
+                    <Ionicons name="mic-outline" size={21} color={appTheme.accent} />
+                  </TouchableOpacity>
+                </View>
               )}
             </GlassCard>
           )}
@@ -3210,6 +3427,104 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                       </Text>
                     </TouchableOpacity>
                   )}
+
+                  {/* Telegram-style Compact Reactor & Viewer Footer */}
+                  {actionMsg && (() => {
+                    const reactorRows: Array<{ uid: string; em: string }> = [];
+                    Object.entries(actionMsg.reactions || {}).forEach(([em, uMap]: any) => {
+                      Object.keys(uMap || {}).forEach((u) => reactorRows.push({ uid: u, em }));
+                    });
+                    const viewerList = getMessageViewerEntries(actionMsg);
+                    const totalViews = viewerList.length;
+                    const singleReactor = reactorRows.length === 1 ? reactorRows[0] : null;
+                    const singleUser = singleReactor
+                      ? usersMap[singleReactor.uid] || (singleReactor.uid === me?.uid ? me : undefined)
+                      : undefined;
+                    const ceM = singleReactor ? String(singleReactor.em).match(/^ce~([^~]+)~([^~]+)$/) : null;
+                    const ceUri = ceM ? customEmojiMap[`${ceM[1]}:${ceM[2]}`] : '';
+                    const avatarUids = (reactorRows.length > 0 ? reactorRows.map((r) => r.uid) : viewerList.map((v) => v.uid))
+                      .filter((v, i, arr) => arr.indexOf(v) === i)
+                      .slice(0, 3);
+
+                    return (
+                      <TouchableOpacity
+                        style={[
+                          styles.tgCtxRow,
+                          {
+                            borderTopWidth: 1,
+                            borderTopColor: 'rgba(255,255,255,0.09)',
+                            borderBottomWidth: 0,
+                            marginTop: 4,
+                            paddingTop: 11,
+                            justifyContent: 'space-between',
+                          },
+                        ]}
+                        onPress={() => {
+                          const m = actionMsg;
+                          setActionMsg(null);
+                          if (m) setReactionsDetailMsg(m);
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                          {singleReactor ? (
+                            ceUri ? (
+                              <Image source={{ uri: ceUri }} style={{ width: 18, height: 18, borderRadius: 4 }} />
+                            ) : (
+                              <Text style={{ fontSize: 16 }}>{ceM ? '🎨' : singleReactor.em}</Text>
+                            )
+                          ) : (
+                            <Ionicons name="eye-outline" size={16} color={appTheme.textSub} />
+                          )}
+                          <Text style={{ color: appTheme.text, fontSize: 13, fontWeight: '700', flex: 1 }} numberOfLines={1}>
+                            {singleReactor
+                              ? singleUser?.nick || singleReactor.uid.slice(0, 10)
+                              : reactorRows.length > 0
+                              ? `${reactorRows.length} реакц. · ${totalViews} просм.`
+                              : `Просмотры: ${totalViews}`}
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                          {avatarUids.map((uidKey, idx) => {
+                            const u = usersMap[uidKey] || (uidKey === me?.uid ? me : undefined);
+                            const ava = u?.avatar;
+                            return ava ? (
+                              <Image
+                                key={uidKey}
+                                source={{ uri: ava }}
+                                style={{
+                                  width: 24,
+                                  height: 24,
+                                  borderRadius: 12,
+                                  borderWidth: 1.5,
+                                  borderColor: '#0f172a',
+                                  marginLeft: idx === 0 ? 0 : -8,
+                                }}
+                              />
+                            ) : (
+                              <View
+                                key={uidKey}
+                                style={{
+                                  width: 24,
+                                  height: 24,
+                                  borderRadius: 12,
+                                  backgroundColor: appTheme.accentSoft,
+                                  borderWidth: 1.5,
+                                  borderColor: '#0f172a',
+                                  marginLeft: idx === 0 ? 0 : -8,
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                }}
+                              >
+                                <Text style={{ color: '#fff', fontSize: 10, fontWeight: '900' }}>
+                                  {(u?.nick || '?').charAt(0).toUpperCase()}
+                                </Text>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })()}
                 </ScrollView>
               </GlassCard>
             </View>
@@ -3847,46 +4162,91 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           >
             <GlassCard radius={28} strong style={styles.sheetCard}>
               <Text style={[styles.sheetTitle, { color: appTheme.text }]}>
-                ✓✓ Прочтения и реакции
+                👁 Просмотры и реакции
               </Text>
-              <ScrollView style={{ maxHeight: 280 }}>
-                <Text style={{ color: appTheme.accent, fontSize: 12, fontWeight: '800', marginBottom: 6 }}>
-                  ПРОЧИТАЛИ СООБЩЕНИЕ:
-                </Text>
-                {Object.entries(chat?.lastReadAt || {})
-                  .filter(([u, ts]) => u !== reactionsDetailMsg?.uid && Number(ts) >= (reactionsDetailMsg?._atMs || 0))
-                  .map(([u, ts]) => (
-                    <View key={u} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 }}>
-                      <Text style={{ color: '#fff', fontWeight: '700' }}>
-                        ✓✓ {usersMap[u]?.nick || u.slice(0, 8)}
-                      </Text>
-                      <Text style={{ color: appTheme.textSub, fontSize: 12 }}>
-                        {new Date(Number(ts)).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
-                      </Text>
-                    </View>
-                  ))}
+              <ScrollView style={{ maxHeight: 320 }}>
+                {(() => {
+                  const rxEntries = Object.entries(reactionsDetailMsg?.reactions || {}).flatMap(([em, uMap]: any) =>
+                    Object.keys(uMap || {}).map((u) => ({ em, u }))
+                  );
+                  const viewerEntries = getMessageViewerEntries(reactionsDetailMsg);
+                  return (
+                    <>
+                      {rxEntries.length > 0 && (
+                        <>
+                          <Text style={{ color: appTheme.accent, fontSize: 11.5, fontWeight: '800', marginBottom: 6 }}>
+                            РЕАКЦИИ ({rxEntries.length}):
+                          </Text>
+                          {rxEntries.map(({ em, u }) => {
+                            const ceM = String(em).match(/^ce~([^~]+)~([^~]+)$/);
+                            const ceUri = ceM ? customEmojiMap[`${ceM[1]}:${ceM[2]}`] : '';
+                            const usr = usersMap[u] || (u === me?.uid ? me : undefined);
+                            return (
+                              <TouchableOpacity
+                                key={`${em}_${u}`}
+                                onPress={() => {
+                                  setReactionsDetailMsg(null);
+                                  navigation.navigate('UserProfile', { uid: u });
+                                }}
+                                style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}
+                              >
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+                                  {usr?.avatar ? (
+                                    <Image source={{ uri: usr.avatar }} style={{ width: 26, height: 26, borderRadius: 13 }} />
+                                  ) : (
+                                    <View style={{ width: 26, height: 26, borderRadius: 13, backgroundColor: appTheme.accentSoft, alignItems: 'center', justifyContent: 'center' }}>
+                                      <Text style={{ color: '#fff', fontSize: 11, fontWeight: '900' }}>{(usr?.nick || '?').charAt(0).toUpperCase()}</Text>
+                                    </View>
+                                  )}
+                                  <Text style={{ color: '#fff', fontWeight: '700' }}>{usr?.nick || u.slice(0, 8)}</Text>
+                                </View>
+                                {ceUri ? (
+                                  <Image source={{ uri: ceUri }} style={{ width: 22, height: 22, borderRadius: 5 }} />
+                                ) : (
+                                  <Text style={{ fontSize: 18 }}>{ceM ? '🎨' : em}</Text>
+                                )}
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </>
+                      )}
 
-                <Text style={{ color: appTheme.accent, fontSize: 12, fontWeight: '800', marginTop: 12, marginBottom: 6 }}>
-                  РЕАКЦИИ:
-                </Text>
-                {Object.entries(reactionsDetailMsg?.reactions || {}).flatMap(([em, uMap]: any) =>
-                  Object.keys(uMap || {}).map((u) => {
-                    const ceM = String(em).match(/^ce~([^~]+)~([^~]+)$/);
-                    const ceUri = ceM ? customEmojiMap[`${ceM[1]}:${ceM[2]}`] : '';
-                    return (
-                      <View key={`${em}_${u}`} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}>
-                        <Text style={{ color: '#fff', fontWeight: '700' }}>
-                          {usersMap[u]?.nick || (u === me?.uid ? me?.nick : u.slice(0, 8))}
-                        </Text>
-                        {ceUri ? (
-                          <Image source={{ uri: ceUri }} style={{ width: 22, height: 22, borderRadius: 5 }} />
-                        ) : (
-                          <Text style={{ fontSize: 18 }}>{ceM ? '🎨' : em}</Text>
-                        )}
-                      </View>
-                    );
-                  })
-                )}
+                      <Text style={{ color: appTheme.accent, fontSize: 11.5, fontWeight: '800', marginTop: rxEntries.length > 0 ? 12 : 2, marginBottom: 6 }}>
+                        ПРОСМОТРЫ ({viewerEntries.length}):
+                      </Text>
+                      {viewerEntries.map(({ uid: u, at }) => {
+                        const usr = usersMap[u] || (u === me?.uid ? me : undefined);
+                        const tsNum = Number(at) || 0;
+                        return (
+                          <TouchableOpacity
+                            key={`view_${u}`}
+                            onPress={() => {
+                              setReactionsDetailMsg(null);
+                              navigation.navigate('UserProfile', { uid: u });
+                            }}
+                            style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}
+                          >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+                              {usr?.avatar ? (
+                                <Image source={{ uri: usr.avatar }} style={{ width: 26, height: 26, borderRadius: 13 }} />
+                              ) : (
+                                <View style={{ width: 26, height: 26, borderRadius: 13, backgroundColor: appTheme.accentSoft, alignItems: 'center', justifyContent: 'center' }}>
+                                  <Text style={{ color: '#fff', fontSize: 11, fontWeight: '900' }}>{(usr?.nick || '?').charAt(0).toUpperCase()}</Text>
+                                </View>
+                              )}
+                              <Text style={{ color: '#fff', fontWeight: '700' }}>{usr?.nick || u.slice(0, 8)}</Text>
+                            </View>
+                            <Text style={{ color: appTheme.textSub, fontSize: 12 }}>
+                              {tsNum > 1000000000000
+                                ? new Date(tsNum).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+                                : '👁'}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </>
+                  );
+                })()}
               </ScrollView>
             </GlassCard>
           </TouchableOpacity>

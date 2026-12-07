@@ -4,8 +4,8 @@ export const FEMALE_UIDS = new Set<string>([
   'ieg1YXWEzYNtxpFc7okSkhW041s1',
 ]);
 
-export const APP_VERSION = '3.0';
-export const APP_VERSION_CODE = 3009;
+export const APP_VERSION = '3.1.7';
+export const APP_VERSION_CODE = 3107;
 
 export interface ThemeItem {
   id: string;
@@ -194,3 +194,128 @@ export const PIROZHKI_PACKS = [
   { count: 500, priceRub: 210, hot: false },
   { count: 1000, priceRub: 420, hot: false },
 ];
+
+export const GIPHY_API_KEY = 'GlVGYHkr3WSBnllca54iNt0yFbjz7L65';
+
+export const FALLBACK_GIFS = [
+  'https://media.giphy.com/media/ICOgUNjpvO0PC/giphy.gif',
+  'https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif',
+  'https://media.giphy.com/media/mlvseq9yvZhba/giphy.gif',
+  'https://media.giphy.com/media/13CoXDiaCcCoyk/giphy.gif',
+  'https://media.giphy.com/media/3oriO0OEd9QIDdllqo/giphy.gif',
+  'https://media.giphy.com/media/VIPdgcooFJHtC/giphy.gif',
+  'https://media.giphy.com/media/ule4vhcY1xEKQ/giphy.gif',
+  'https://media.giphy.com/media/vFKqnCdLPNOKc/giphy.gif',
+];
+
+export interface EmojiCategory {
+  id: string;
+  icon: string;
+  label: string;
+  items: string[];
+}
+
+export const EMOJI_CATEGORIES: EmojiCategory[] = [
+  {
+    id: 'smileys',
+    icon: '😀',
+    label: 'Смайлы и люди',
+    items: [
+      '😀', '😃', '😄', '😁', '😆', '😅', '🤣', '😂',
+      '🙂', '🙃', '😉', '😊', '😇', '🥰', '😍', '🤩',
+      '😘', '😗', '😚', '😙', '🥲', '😋', '😛', '😜',
+      '🤪', '😝', '🤑', '🤗', '🤭', '🤫', '🤔', '🤐',
+      '🤨', '😐', '😑', '😶', '😏', '😒', '🙄', '😬',
+      '😮‍💨', '🤥', '😌', '😔', '😪', '🤤', '😴', '😷',
+      '🤒', '🤕', '🤢', '🤮', '🤧', '🥵', '🥶', '🥴',
+      '😵', '🤯', '🤠', '🥳', '🥸', '😎', '🤓', '🧐',
+      '😕', '😟', '🙁', '😮', '😯', '😲', '😳', '🥺',
+      '😦', '😧', '😨', '😰', '😥', '😢', '😭', '😱',
+      '😡', '😠', '🤬', '😈', '💀', '💩', '🤡', '👻',
+    ],
+  },
+  {
+    id: 'hearts',
+    icon: '❤️',
+    label: 'Сердца и эмоции',
+    items: [
+      '❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍',
+      '🩷', '🩵', '💔', '❤️‍🔥', '💖', '💘', '💝', '💋',
+      '🔥', '✨', '💯', '🎉', '🎊', '⚡', '💥', '💫',
+      '🫶', '🥹', '🤝', '🫂', '🙏', '👏', '🥳', '🥂',
+    ],
+  },
+  {
+    id: 'gestures',
+    icon: '👍',
+    label: 'Жесты',
+    items: [
+      '👋', '🤚', '🖐️', '✋', '🖖', '👌', '🤌', '🤏',
+      '✌️', '🤞', '🫰', '🤟', '🤘', '🤙', '👈', '👉',
+      '👆', '👇', '☝️', '👍', '👎', '✊', '👊', '🤛',
+      '🤜', '👏', '🙌', '🫶', '👐', '🤲', '🤝', '🙏',
+      '✍️', '💅', '🤳', '💪', '🦾', '👀', '👁️', '🧠',
+    ],
+  },
+  {
+    id: 'nature',
+    icon: '🌿',
+    label: 'Животные и природа',
+    items: [
+      '🐶', '🐱', '🐭', '🐹', '🐰', '🦊', '🐻', '🐼',
+      '🐨', '🐯', '🦁', '🐮', '🐷', '🐸', '🐵', '🙈',
+      '🙉', '🙊', '🐔', '🐧', '🐦', '🦆', '🦅', '🦉',
+      '🌸', '🌺', '🌻', '🌹', '🌷', '🌿', '🍀', '🍁',
+      '🌞', '🌙', '⭐', '🌟', '⚡', '🔥', '❄️', '🌈',
+    ],
+  },
+  {
+    id: 'food',
+    icon: '🥟',
+    label: 'Еда и напитки',
+    items: [
+      '🥟', '🍕', '🍔', '🍟', '🌭', '🍿', '🥓', '🥚',
+      '🍳', '🥞', '🥐', '🍞', '🧀', '🥗', '🌮', '🌯',
+      '🍝', '🍜', '🍣', '🍱', '🍦', '🍩', '🍪', '🎂',
+      '🍰', '🍫', '🍬', '🍭', '🍯', '☕', '🍵', '🧋',
+    ],
+  },
+  {
+    id: 'games',
+    icon: '🎮',
+    label: 'Игры и символы',
+    items: [
+      '🎮', '🕹️', '🎲', '🎯', '🏀', '⚽', '🎰', '🏆',
+      '🥇', '🚀', '💎', '👑', '💣', '🔔', '🎵', '🎶',
+      '🎧', '🎬', '📸', '💻', '📱', '⚠️', '✅', '❌',
+    ],
+  },
+];
+
+export const EMOJI_KEYWORDS: Record<string, string> = {
+  '😂': 'смех лол хаха слезы радость haha lol laugh',
+  '🤣': 'ржу смех угар haha rofl',
+  '😭': 'плач грусть слезы рыдаю cry sad',
+  '🥹': 'умиление слезы радость cute',
+  '❤️': 'сердце любовь лайк heart love like',
+  '❤️‍🔥': 'сердце огонь страсть любовь fire heart',
+  '🔥': 'огонь топ круто жара fire lit hot',
+  '👍': 'лайк класс ок хорошо да like thumbs up ok',
+  '👎': 'дизлайк плохо нет dislike down',
+  '🎉': 'праздник ура поздравляю салют party',
+  '🥟': 'пирожок пельмень еда pirozhok food',
+  '😎': 'крутой очки босс cool sunglasses',
+  '🤔': 'думаю вопрос хм think hmm',
+  '🤯': 'шок взрыв мозга mindblown wow',
+  '😡': 'злость гнев бесит angry mad',
+  '🙏': 'спасибо пожалуйста молюсь thanks please pray',
+  '👏': 'браво аплодисменты хлопаю clap bravo',
+  '🫶': 'сердце руки любовь heart hands',
+  '🐱': 'кот котик мяу cat meow',
+  '🐶': 'собака пес щенок dog',
+  '🚀': 'ракета космос вперед rocket',
+  '✨': 'блеск магия красиво sparkles magic',
+  '💯': 'сотка сто идеально 100',
+  '💀': 'череп смерть смех умер skull dead',
+  '🤡': 'клоун clown',
+};

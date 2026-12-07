@@ -97,7 +97,7 @@ export const AppInfoLegalReportModal: React.FC<AppInfoLegalReportModalProps> = (
             <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ gap: 10 }}>
               <View style={{ alignItems: 'center', paddingVertical: 8 }}>
                 <Image
-                  source={require('../../android/app/src/main/assets/public/logo.png')}
+                  source={require('../assets/logo.png')}
                   style={{ width: 72, height: 72, borderRadius: 22 }}
                 />
                 <Text style={{ color: '#fff', fontSize: 19, fontWeight: '900', marginTop: 8 }}>
@@ -110,9 +110,8 @@ export const AppInfoLegalReportModal: React.FC<AppInfoLegalReportModalProps> = (
               <View style={styles.infoBox}>
                 <Text style={styles.infoHead}>🚀 CHANGELOG</Text>
                 <Text style={styles.infoTxt}>
-                  • v3.0 Minimalist Edition: Генеральная уборка интерфейса в стиле Telegram — чистые шапки чатов и панель ввода без лишних кнопок, единый центр оформления чатов и профиля, плавная 4-вкладочная навигация и быстрый доступ к Супераппу.{'\n'}
-                  • v6.0.0 SuperApp: Единое слияние веб-версии и Android! Вкладка Суперапп (ИИ Хаб 7 моделей, Колесо Фортуны, Канбан, Конвертер, Редкие шрифты), живой калькулятор с корнями ∛√, быстрые команды gemini:/grok:, сворачивание звонков + ClearVoice AI™, E2EE-ключ, спец-бейджи ♀ и &lt;/&gt;, история пирожков.{'\n'}
-                  • v5.3.0: Эффекты сообщений, Фоторедактор, Спойлеры фото, Плавающий плеер и MP3, Переводчик RU↔EN, Расшифровка ГС, Бусты и Платные посты, Голосовые комнаты, Инвайты, Сейф.{'\n'}
+                  • v3.1.7 Native Engine: Нативное C++17 ядро (libnc_core.so) + Kotlin Camera2 & TextureView кружочки, мгновенный переход из уведомлений прямо к сообщению, счётчики просмотров 👁 и панель реакций в стиле Telegram, объединённый расширяемый пикер Эмодзи/Стикеров/GIF (GIPHY), единая сборка arm64-v8a с R8-оптимизацией веса.{'\n'}
+                  • v5.3.0: Эффекты сообщений, Фоторедактор, Спойлеры фото, Плавающий плеер и MP3, Переводчик RU↔EN, Бусты и Платные посты, Голосовые комнаты, Инвайты, Сейф.{'\n'}
                   • v5.2.0: WebRTC-звонки 1-на-1, Кружочки, Мини-игры ТГ, GIF и свои стикерпаки, Опросы 2.0, Чек-листы, Темы форума, Глобальный поиск, QR-визитка.{'\n'}
                   • v5.0.0: Истории 24ч, Свайп-ответы, Двойной тап ❤️, Сгорающие фото, Пин-код, Обои.
                 </Text>
