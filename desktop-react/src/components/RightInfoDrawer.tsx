@@ -65,7 +65,11 @@ export const RightInfoDrawer: React.FC<RightInfoDrawerProps> = ({
   }, [mode, chat?.id, commentPost?.id]);
 
   const shared = useMemo(() => {
-    const media = messages.filter((m) => (m.type === 'photo' || m.type === 'image' || m.type === 'gif') && m.photoUrl);
+    const media = messages.filter(
+      (m) =>
+        ((m.type === 'photo' || m.type === 'image' || m.type === 'gif') && m.photoUrl) ||
+        ((m.type === 'video_note' || m.type === 'round' || m.type === 'circle') && m.coverUrl)
+    );
     const files = messages.filter((m) => m.type === 'file' && m.fileUrl);
     const audio = messages.filter((m) => (m.type === 'voice' || m.type === 'music') && (m.audioUrl || m.voiceUrl));
     const links: Array<{ id: string; url: string; at: number }> = [];
@@ -388,15 +392,18 @@ export const RightInfoDrawer: React.FC<RightInfoDrawerProps> = ({
 
             {mediaTab === 'media' && (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
-                {shared.media.map((m) => (
-                  <img
-                    key={m.id}
-                    src={m.photoUrl}
-                    alt=""
-                    onClick={() => m.photoUrl && onOpenLightbox(m.photoUrl)}
-                    style={{ width: '100%', height: 78, objectFit: 'cover', borderRadius: 8, cursor: 'pointer' }}
-                  />
-                ))}
+                {shared.media.map((m) => {
+                  const previewSrc = m.photoUrl || m.coverUrl;
+                  return (
+                    <img
+                      key={m.id}
+                      src={previewSrc}
+                      alt=""
+                      onClick={() => previewSrc && onOpenLightbox(previewSrc)}
+                      style={{ width: '100%', height: 78, objectFit: 'cover', borderRadius: 8, cursor: 'pointer' }}
+                    />
+                  );
+                })}
               </div>
             )}
             {mediaTab === 'files' && (

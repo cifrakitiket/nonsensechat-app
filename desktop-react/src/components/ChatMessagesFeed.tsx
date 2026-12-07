@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { CheckCheck, Download, Eye, Pause, Play } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCheck, Download, Eye, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { LiquidTheme } from '@/theme/liquidGlass';
 import { MessageItem, UserProfile } from '@/types';
 import {
@@ -35,6 +35,7 @@ export interface ChatFeedActions {
   onToggleReaction: (msg: MessageItem, emoji: string) => void;
   onOpenComments: (msg: MessageItem) => void;
   onOpenViewers: (msg: MessageItem) => void;
+  onPauseGlobalAudio?: () => void;
 }
 
 function formatViewsCount(n: number): string {
@@ -42,6 +43,369 @@ function formatViewsCount(n: number): string {
   if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
   return String(n);
 }
+
+export function resolveRoundVideoUrl(msg: MessageItem): string {
+  const raw = msg.videoUrl || msg.fileUrl || msg.audioUrl || msg.voiceUrl || '';
+  if (!raw) return '';
+  // Normalize legacy кружки recorded with video+audio tracks under data:audio/webm MIME header
+  return raw.replace(/^data:audio\/(webm|mp4);/i, 'data:video/$1;');
+}
+
+export function isRoundVideoMessage(msg: MessageItem): boolean {
+  if (msg.type === 'video_note' || msg.type === 'round' || msg.type === 'circle') {
+    return Boolean(resolveRoundVideoUrl(msg));
+  }
+  return false;
+}
+
+const RoundVideoNoteBubble: React.FC<{
+  msg: MessageItem;
+  videoSrc: string;
+  isMe: boolean;
+  chatType: string;
+  meUid?: string;
+  viewsCount: number;
+  isCtxActive: boolean;
+  appTheme: LiquidTheme;
+  customEmojiMap: Record<string, string>;
+  actionsRef: React.MutableRefObject<ChatFeedActions>;
+}> = React.memo(({
+  msg,
+  videoSrc,
+  isMe,
+  chatType,
+  meUid,
+  viewsCount,
+  isCtxActive,
+  appTheme,
+  customEmojiMap,
+  actionsRef,
+}) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [unmutedActive, setUnmutedActive] = useState(false);
+  const [pausedWhileActive, setPausedWhileActive] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [curSec, setCurSec] = useState(0);
+  const [totalSec, setTotalSec] = useState<number>(msg.duration || 0);
+  const [speed, setSpeed] = useState<1 | 1.5 | 2>(1);
+  const [noVideoTrack, setNoVideoTrack] = useState(false);
+
+  useEffect(() => {
+    const onOtherActivated = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.id !== msg.id) {
+        setUnmutedActive(false);
+        setPausedWhileActive(false);
+        setProgress(0);
+        const v = videoRef.current;
+        if (v) {
+          v.muted = true;
+          v.playbackRate = 1;
+          v.play().catch(() => {});
+        }
+      }
+    };
+    window.addEventListener('nc-round-video-activate', onOtherActivated);
+    return () => window.removeEventListener('nc-round-video-activate', onOtherActivated);
+  }, [msg.id]);
+
+  const handleToggleRound = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (!unmutedActive) {
+      window.dispatchEvent(new CustomEvent('nc-round-video-activate', { detail: { id: msg.id } }));
+      actionsRef.current.onPauseGlobalAudio?.();
+      v.muted = false;
+      v.currentTime = 0;
+      v.playbackRate = speed;
+      setUnmutedActive(true);
+      setPausedWhileActive(false);
+      v.play().catch(() => {});
+    } else if (!v.paused) {
+      v.pause();
+      setPausedWhileActive(true);
+    } else {
+      v.muted = false;
+      v.playbackRate = speed;
+      setPausedWhileActive(false);
+      v.play().catch(() => {});
+    }
+  };
+
+  const handleCycleSpeed = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const next: 1 | 1.5 | 2 = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
+    setSpeed(next);
+    if (videoRef.current) videoRef.current.playbackRate = next;
+  };
+
+  const size = 228;
+  const radius = 110.5;
+  const circumference = 2 * Math.PI * radius;
+  const reactions = msg.reactions || {};
+
+  return (
+    <div
+      data-msg-bubble={msg.id}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: isMe ? 'flex-end' : 'flex-start',
+        gap: 5,
+      }}
+    >
+      {(msg.forwardedFrom || msg.replyTo) && (
+        <div
+          onClick={() => msg.replyTo && actionsRef.current.onJumpToMessage(msg.replyTo.id)}
+          style={{
+            maxWidth: 236,
+            padding: '4px 10px',
+            borderRadius: 10,
+            background: 'rgba(14, 22, 33, 0.72)',
+            backdropFilter: 'blur(8px)',
+            borderLeft: msg.replyTo ? `2px solid ${appTheme.accent}` : undefined,
+            cursor: msg.replyTo ? 'pointer' : 'default',
+          }}
+        >
+          {msg.forwardedFrom && (
+            <div style={{ fontSize: 11, color: appTheme.accent, fontWeight: 600 }}>
+              Переслано{msg.forwardedFrom.hideAuthor ? '' : ` от ${msg.forwardedFrom.author}`}
+            </div>
+          )}
+          {msg.replyTo && (
+            <>
+              <div style={{ color: appTheme.accent, fontSize: 11.5, fontWeight: 600 }}>{msg.replyTo.author}</div>
+              <div style={{ color: appTheme.textSub, fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {msg.replyTo.quote || msg.replyTo.text}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Frameless Telegram Desktop Circular Video Note */}
+      <div style={{ position: 'relative', width: size, height: size }}>
+        <div
+          onClick={handleToggleRound}
+          style={{
+            width: size,
+            height: size,
+            borderRadius: '50%',
+            overflow: 'hidden',
+            position: 'relative',
+            cursor: 'pointer',
+            background: '#0b131e',
+            boxShadow: isCtxActive
+              ? `0 0 0 2px ${appTheme.accent}, 0 10px 28px rgba(0,0,0,0.45)`
+              : '0 6px 22px rgba(0,0,0,0.38)',
+          }}
+        >
+          <video
+            ref={videoRef}
+            src={videoSrc}
+            poster={msg.coverUrl || undefined}
+            muted={!unmutedActive}
+            loop={!unmutedActive}
+            autoPlay
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (Number.isFinite(v.duration) && v.duration > 0) setTotalSec(Math.round(v.duration));
+              if (v.readyState >= 1 && v.videoWidth === 0) setNoVideoTrack(true);
+              else setNoVideoTrack(false);
+            }}
+            onTimeUpdate={(e) => {
+              const v = e.currentTarget;
+              const dur = (Number.isFinite(v.duration) && v.duration > 0 ? v.duration : msg.duration) || 1;
+              setCurSec(Math.floor(v.currentTime || 0));
+              if (unmutedActive) {
+                setProgress(Math.max(0, Math.min(1, (v.currentTime || 0) / dur)));
+              }
+            }}
+            onEnded={(e) => {
+              if (unmutedActive) {
+                const v = e.currentTarget;
+                setUnmutedActive(false);
+                setPausedWhileActive(false);
+                setProgress(0);
+                v.muted = true;
+                v.playbackRate = 1;
+                v.currentTime = 0;
+                v.play().catch(() => {});
+              }
+            }}
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              display: noVideoTrack ? 'none' : 'block',
+            }}
+          />
+
+          {noVideoTrack && msg.coverUrl && (
+            <img src={msg.coverUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+          )}
+
+          {pausedWhileActive && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                background: 'rgba(0,0,0,0.28)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#fff',
+              }}
+            >
+              <Play size={32} fill="#fff" />
+            </div>
+          )}
+        </div>
+
+        {/* Circular Perimeter Progress Ring */}
+        <svg
+          viewBox={`0 0 ${size} ${size}`}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: size,
+            height: size,
+            pointerEvents: 'none',
+            transform: 'rotate(-90deg)',
+          }}
+        >
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            fill="none"
+            stroke="rgba(255,255,255,0.18)"
+            strokeWidth={unmutedActive ? '3' : '1.5'}
+          />
+          {unmutedActive && (
+            <circle
+              cx={size / 2}
+              cy={size / 2}
+              r={radius}
+              fill="none"
+              stroke={appTheme.accent}
+              strokeWidth="3.5"
+              strokeLinecap="round"
+              strokeDasharray={circumference}
+              strokeDashoffset={circumference * (1 - progress)}
+            />
+          )}
+        </svg>
+
+        {/* Bottom-left Mute/Timer + 1.5X/2X Speed Pill */}
+        <div
+          onClick={handleToggleRound}
+          style={{
+            position: 'absolute',
+            left: 6,
+            bottom: 4,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            padding: '2px 8px',
+            borderRadius: 999,
+            background: 'rgba(14, 22, 33, 0.68)',
+            backdropFilter: 'blur(6px)',
+            color: '#fff',
+            fontSize: 11,
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          {unmutedActive ? <Volume2 size={11} color={appTheme.accent} /> : <VolumeX size={11} />}
+          <span>{formatDuration(unmutedActive ? curSec : totalSec || msg.duration || 1)}</span>
+          {unmutedActive && (
+            <button
+              type="button"
+              onClick={handleCycleSpeed}
+              style={{
+                border: 'none',
+                background: 'rgba(255,255,255,0.14)',
+                color: appTheme.accent,
+                borderRadius: 999,
+                padding: '0 5px',
+                fontSize: 10,
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              {speed}X
+            </button>
+          )}
+        </div>
+
+        {/* Bottom-right Telegram Floating Timestamp & Read Checkmarks Pill */}
+        <div
+          style={{
+            position: 'absolute',
+            right: 2,
+            bottom: 4,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            padding: '2px 8px',
+            borderRadius: 999,
+            background: 'rgba(14, 22, 33, 0.68)',
+            backdropFilter: 'blur(6px)',
+            color: 'rgba(255,255,255,0.88)',
+            fontSize: 11,
+          }}
+        >
+          {chatType === 'channel' && viewsCount > 0 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                actionsRef.current.onOpenViewers(msg);
+              }}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 2, border: 'none', background: 'transparent', color: 'inherit', fontSize: 11, padding: 0, cursor: 'pointer' }}
+            >
+              <Eye size={11} />
+              <span>{formatViewsCount(viewsCount)}</span>
+            </button>
+          )}
+          <span>{formatTime(msg._atMs)}</span>
+          {isMe && <CheckCheck size={12} color={appTheme.accent} />}
+        </div>
+      </div>
+
+      {Object.keys(reactions).length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+          {Object.keys(reactions).map((em) => {
+            const users = reactions[em] || {};
+            const count = Object.keys(users).length;
+            if (count === 0) return null;
+            const mine = !!users[meUid || ''];
+            const ce = em.match(/^ce~([^~]+)~([^~]+)$/);
+            const ceUri = ce ? customEmojiMap[`${ce[1]}:${ce[2]}`] : '';
+            return (
+              <button
+                type="button"
+                key={em}
+                onClick={() => actionsRef.current.onToggleReaction(msg, em)}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 7px', borderRadius: 999, border: 'none',
+                  background: mine ? 'rgba(106,179,243,0.34)' : 'rgba(14,22,33,0.72)',
+                  color: appTheme.text, fontSize: 11.5, cursor: 'pointer',
+                }}
+              >
+                {ceUri ? <img src={ceUri} alt="" style={{ width: 15, height: 15, borderRadius: 3 }} /> : <span>{em}</span>}
+                <span style={{ fontWeight: 600 }}>{count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+});
 
 interface MessageRowProps {
   msg: MessageItem;
@@ -171,6 +535,19 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
             />
             <div style={{ textAlign: 'right', fontSize: 11, color: appTheme.textSub, marginTop: 2 }}>{formatTime(msg._atMs)}</div>
           </div>
+        ) : !isLockedPaid && isRoundVideoMessage(msg) ? (
+          <RoundVideoNoteBubble
+            msg={msg}
+            videoSrc={resolveRoundVideoUrl(msg)}
+            isMe={isMe}
+            chatType={chatType}
+            meUid={meUid}
+            viewsCount={viewsCount}
+            isCtxActive={isCtxActive}
+            appTheme={appTheme}
+            customEmojiMap={customEmojiMap}
+            actionsRef={actionsRef}
+          />
         ) : (
           <div
             data-msg-bubble={msg.id}
@@ -334,15 +711,15 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
                   </div>
                 )}
 
-                {msg.type === 'video_note' && (msg.audioUrl || msg.voiceUrl) && (
-                  <div
-                    onClick={() => actionsRef.current.onPlayAudio(msg)}
-                    style={{ position: 'relative', width: 150, height: 150, borderRadius: '50%', overflow: 'hidden', cursor: 'pointer' }}
-                  >
-                    <img src={msg.coverUrl || meAvatar} alt="" loading="lazy" decoding="async" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                    <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.22)', color: '#fff' }}>
-                      {isAudioPlaying ? <Pause size={24} /> : <Play size={24} />}
-                    </div>
+                {msg.type === 'video' && (msg.videoUrl || msg.fileUrl) && (
+                  <div style={{ marginBottom: 4, borderRadius: 8, overflow: 'hidden', background: '#000' }}>
+                    <video
+                      src={msg.videoUrl || msg.fileUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      style={{ maxWidth: '100%', maxHeight: 330, display: 'block' }}
+                    />
                   </div>
                 )}
 

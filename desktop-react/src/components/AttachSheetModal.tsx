@@ -1,12 +1,15 @@
-import React, { useRef, useState } from 'react';
-import { BarChart2, Camera, CheckSquare, FileText, Gift, MapPin, Music, User, Video, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { BarChart2, Camera, CheckSquare, FileText, Gift, MapPin, Music, RefreshCw, User, Video, X } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { UserProfile } from '@/types';
-import { fileToDataUrl } from '@/utils/formatters';
+import { fileToDataUrl, formatDuration } from '@/utils/formatters';
 import { FramedAvatar } from './AvatarView';
+
+export type AttachTabKey = 'media' | 'poll' | 'checklist' | 'location' | 'pirozhki' | 'contact' | 'videonote';
 
 interface AttachSheetModalProps {
   visible: boolean;
+  initialTab?: AttachTabKey;
   canGiftPirozhki: boolean;
   onClose: () => void;
   onPickPhotoForEditor: (dataUrl: string) => void;
@@ -17,11 +20,23 @@ interface AttachSheetModalProps {
   onSendLocation: (title: string, lat: number, lng: number) => void;
   onSendPirozhki: (amount: number, note: string) => void;
   onSendContact: (user: UserProfile) => void;
-  onSendVideoNote: (coverDataUrl: string, audioDataUrl: string, durationSec: number) => void;
+  onSendVideoNote: (coverDataUrl: string, videoDataUrl: string, durationSec: number) => void;
+}
+
+function pickVideoNoteMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp9,opus',
+    'video/webm',
+    'video/mp4',
+  ];
+  return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
 }
 
 export const AttachSheetModal: React.FC<AttachSheetModalProps> = ({
   visible,
+  initialTab = 'media',
   canGiftPirozhki,
   onClose,
   onPickPhotoForEditor,
@@ -35,7 +50,7 @@ export const AttachSheetModal: React.FC<AttachSheetModalProps> = ({
   onSendVideoNote,
 }) => {
   const { me, chats, usersMap, appTheme, showToast } = useApp();
-  const [tab, setTab] = useState<'media' | 'poll' | 'checklist' | 'location' | 'pirozhki' | 'contact' | 'videonote'>('media');
+  const [tab, setTab] = useState<AttachTabKey>(initialTab);
 
   // Poll state
   const [pollQ, setPollQ] = useState('');
@@ -63,8 +78,78 @@ export const AttachSheetModal: React.FC<AttachSheetModalProps> = ({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [vnRecording, setVnRecording] = useState(false);
+  const [vnPreviewReady, setVnPreviewReady] = useState(false);
+  const [vnMirrored, setVnMirrored] = useState(true);
   const [vnSec, setVnSec] = useState(0);
   const vnTimerRef = useRef<any>(null);
+  const vnStartMsRef = useRef<number>(0);
+  const vnShouldSendRef = useRef<boolean>(true);
+  const vnCoverSnapshotRef = useRef<string>('');
+
+  const stopStreamCleanup = () => {
+    if (vnTimerRef.current) {
+      clearInterval(vnTimerRef.current);
+      vnTimerRef.current = null;
+    }
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      vnShouldSendRef.current = false;
+      try { recorderRef.current.stop(); } catch {}
+    }
+    recorderRef.current = null;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setVnRecording(false);
+    setVnPreviewReady(false);
+    setVnSec(0);
+  };
+
+  useEffect(() => {
+    if (visible) {
+      setTab(initialTab);
+    } else {
+      stopStreamCleanup();
+    }
+  }, [visible, initialTab]);
+
+  // Auto-open live circular camera preview whenever user opens the Кружок tab
+  useEffect(() => {
+    if (!visible || tab !== 'videonote') {
+      stopStreamCleanup();
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 360, max: 480 }, height: { ideal: 360, max: 480 }, frameRate: { ideal: 24, max: 30 } },
+          audio: true,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => {});
+        }
+        setVnPreviewReady(true);
+      } catch (e: any) {
+        if (!cancelled) {
+          showToast('Камера/микрофон', e?.message || 'Нет доступа к веб-камере', 'error');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      stopStreamCleanup();
+    };
+  }, [visible, tab]);
 
   if (!visible) return null;
 
@@ -76,53 +161,121 @@ export const AttachSheetModal: React.FC<AttachSheetModalProps> = ({
     })
     .filter((u): u is UserProfile => !!u);
 
+  const captureSquareCover = (): string => {
+    const v = videoRef.current;
+    if (!v || !v.videoWidth || !v.videoHeight) return '';
+    try {
+      const side = Math.min(v.videoWidth, v.videoHeight);
+      const sx = Math.floor((v.videoWidth - side) / 2);
+      const sy = Math.floor((v.videoHeight - side) / 2);
+      const cv = document.createElement('canvas');
+      cv.width = 240;
+      cv.height = 240;
+      const ctx = cv.getContext('2d');
+      if (!ctx) return '';
+      if (vnMirrored) {
+        ctx.translate(240, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(v, sx, sy, side, side, 0, 0, 240, 240);
+      return cv.toDataURL('image/jpeg', 0.82);
+    } catch {
+      return '';
+    }
+  };
+
   const startWebcamNote = async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play().catch(() => {});
-      }
-      const chunks: BlobPart[] = [];
-      const mr = new MediaRecorder(stream);
-      mr.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
-      mr.onstop = async () => {
-        const blob = new Blob(chunks, { type: 'audio/webm' });
-        const audioDataUrl = await fileToDataUrl(blob);
-        // Capture frame cover
-        let coverUrl = me?.avatar || '';
+      let stream = streamRef.current;
+      if (!stream || stream.getVideoTracks().length === 0) {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 360, max: 480 }, height: { ideal: 360, max: 480 }, frameRate: { ideal: 24, max: 30 } },
+          audio: true,
+        });
+        streamRef.current = stream;
         if (videoRef.current) {
-          const cv = document.createElement('canvas');
-          cv.width = 240;
-          cv.height = 240;
-          cv.getContext('2d')?.drawImage(videoRef.current, 0, 0, 240, 240);
-          coverUrl = cv.toDataURL('image/jpeg', 0.8);
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => {});
         }
-        stream.getTracks().forEach((t) => t.stop());
-        streamRef.current = null;
-        onSendVideoNote(coverUrl, audioDataUrl, vnSec || 2);
+        setVnPreviewReady(true);
+      }
+
+      const preferredMime = pickVideoNoteMimeType();
+      const mrOptions: MediaRecorderOptions = {
+        videoBitsPerSecond: 450_000,
+        audioBitsPerSecond: 48_000,
+      };
+      if (preferredMime) mrOptions.mimeType = preferredMime;
+
+      const chunks: BlobPart[] = [];
+      const mr = new MediaRecorder(stream, mrOptions);
+      vnCoverSnapshotRef.current = captureSquareCover();
+      vnShouldSendRef.current = true;
+      vnStartMsRef.current = Date.now();
+
+      mr.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
+      mr.onstop = async () => {
+        const shouldSend = vnShouldSendRef.current;
+        const durationSec = Math.max(1, Math.round((Date.now() - vnStartMsRef.current) / 1000));
+        const finalCover = captureSquareCover() || vnCoverSnapshotRef.current || '';
+        const actualMime = mr.mimeType || preferredMime || 'video/webm';
+        const cleanVideoMime = actualMime.startsWith('audio/') ? actualMime.replace(/^audio\//, 'video/') : actualMime;
+
+        if (streamRef.current) {
+          streamRef.current.getTracks().forEach((t) => t.stop());
+          streamRef.current = null;
+        }
+        setVnPreviewReady(false);
+
+        if (!shouldSend || chunks.length === 0) return;
+        const blob = new Blob(chunks, { type: cleanVideoMime });
+        if (blob.size > 6.5 * 1024 * 1024) {
+          showToast('Кружок слишком большой', 'Запишите кружок покороче (до 60 сек.)', 'error');
+          return;
+        }
+        const videoDataUrl = await fileToDataUrl(blob);
+        onSendVideoNote(finalCover, videoDataUrl, durationSec);
         onClose();
       };
+
       recorderRef.current = mr;
       setVnSec(0);
       setVnRecording(true);
-      mr.start();
-      vnTimerRef.current = setInterval(() => setVnSec((s) => s + 1), 1000);
+      mr.start(250);
+      vnTimerRef.current = setInterval(() => {
+        const elapsed = Math.floor((Date.now() - vnStartMsRef.current) / 1000);
+        setVnSec(elapsed);
+        if (elapsed >= 60) {
+          stopWebcamNote(true);
+        }
+      }, 250);
     } catch (e: any) {
       showToast('Камера/микрофон', e?.message || 'Нет доступа к веб-камере', 'error');
     }
   };
 
-  const stopWebcamNote = () => {
-    if (vnTimerRef.current) clearInterval(vnTimerRef.current);
+  const stopWebcamNote = (send = true) => {
+    vnShouldSendRef.current = send;
+    if (vnTimerRef.current) {
+      clearInterval(vnTimerRef.current);
+      vnTimerRef.current = null;
+    }
+    if (send) {
+      const snap = captureSquareCover();
+      if (snap) vnCoverSnapshotRef.current = snap;
+    }
     setVnRecording(false);
-    recorderRef.current?.stop();
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      try { recorderRef.current.stop(); } catch {}
+    } else if (!send) {
+      stopStreamCleanup();
+    }
   };
 
   const handleClose = () => {
-    if (vnTimerRef.current) clearInterval(vnTimerRef.current);
-    streamRef.current?.getTracks().forEach((t) => t.stop());
+    stopStreamCleanup();
     onClose();
   };
 
@@ -234,29 +387,118 @@ export const AttachSheetModal: React.FC<AttachSheetModalProps> = ({
           )}
 
           {tab === 'videonote' && (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-              <video
-                ref={videoRef}
-                muted
-                playsInline
-                style={{ width: 210, height: 210, borderRadius: '50%', background: '#000', objectFit: 'cover', border: `3px solid ${vnRecording ? '#ef4444' : appTheme.accent}` }}
-              />
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, padding: '6px 0' }}>
+              <div style={{ position: 'relative', width: 236, height: 236 }}>
+                <video
+                  ref={videoRef}
+                  muted
+                  autoPlay
+                  playsInline
+                  style={{
+                    width: 236,
+                    height: 236,
+                    borderRadius: '50%',
+                    background: '#080e16',
+                    objectFit: 'cover',
+                    transform: vnMirrored ? 'scaleX(-1)' : 'none',
+                    boxShadow: '0 10px 28px rgba(0,0,0,0.48)',
+                  }}
+                />
+                <svg
+                  viewBox="0 0 236 236"
+                  style={{ position: 'absolute', inset: 0, width: 236, height: 236, pointerEvents: 'none', transform: 'rotate(-90deg)' }}
+                >
+                  <circle cx="118" cy="118" r="114" fill="none" stroke="rgba(255,255,255,0.16)" strokeWidth="3.5" />
+                  {vnRecording && (
+                    <circle
+                      cx="118"
+                      cy="118"
+                      r="114"
+                      fill="none"
+                      stroke="#ef4444"
+                      strokeWidth="4"
+                      strokeLinecap="round"
+                      strokeDasharray={2 * Math.PI * 114}
+                      strokeDashoffset={2 * Math.PI * 114 * (1 - Math.min(1, vnSec / 60))}
+                      style={{ transition: 'stroke-dashoffset 0.25s linear' }}
+                    />
+                  )}
+                </svg>
+
+                {!vnPreviewReady && (
+                  <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: appTheme.textSub, fontSize: 12.5 }}>
+                    Подключение камеры...
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setVnMirrored((m) => !m)}
+                  title="Зеркальное отражение"
+                  style={{
+                    position: 'absolute',
+                    bottom: 8,
+                    right: 8,
+                    width: 32,
+                    height: 32,
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: 'rgba(14,22,33,0.75)',
+                    color: '#fff',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <RefreshCw size={14} />
+                </button>
+
+                {vnRecording && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 10,
+                      left: '50%',
+                      transform: 'translateX(-50%)',
+                      background: 'rgba(239,68,68,0.88)',
+                      color: '#fff',
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      padding: '2px 9px',
+                      borderRadius: 999,
+                    }}
+                  >
+                    ● {formatDuration(vnSec)} / 1:00
+                  </div>
+                )}
+              </div>
+
               {!vnRecording ? (
                 <button
                   type="button"
                   onClick={startWebcamNote}
-                  style={{ padding: '10px 20px', borderRadius: 999, border: 'none', background: appTheme.accent, color: '#000', fontWeight: 800, cursor: 'pointer' }}
+                  style={{ padding: '10px 22px', borderRadius: 999, border: 'none', background: appTheme.accent, color: '#0e1621', fontWeight: 800, cursor: 'pointer' }}
                 >
-                  🎥 Записать видеокружок
+                  🎥 Начать запись кружка
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={stopWebcamNote}
-                  style={{ padding: '10px 20px', borderRadius: 999, border: 'none', background: '#ef4444', color: '#fff', fontWeight: 800, cursor: 'pointer' }}
-                >
-                  ⏹️ Отправить ({vnSec}с)
-                </button>
+                <div style={{ display: 'flex', gap: 10 }}>
+                  <button
+                    type="button"
+                    onClick={() => stopWebcamNote(false)}
+                    style={{ padding: '10px 16px', borderRadius: 999, border: `1px solid ${appTheme.border}`, background: 'rgba(255,255,255,0.06)', color: appTheme.text, fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stopWebcamNote(true)}
+                    style={{ padding: '10px 22px', borderRadius: 999, border: 'none', background: '#ef4444', color: '#fff', fontWeight: 800, cursor: 'pointer' }}
+                  >
+                    ➤ Отправить ({formatDuration(vnSec)})
+                  </button>
+                </div>
               )}
             </div>
           )}

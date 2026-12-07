@@ -93,6 +93,7 @@ export interface MessageItem {
   fileSize?: number;
   mimeType?: string;
   stickerUrl?: string;
+  videoUrl?: string;
   audioUrl?: string;
   voiceUrl?: string;
   coverUrl?: string;

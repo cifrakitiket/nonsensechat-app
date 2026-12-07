@@ -50,7 +50,7 @@ import { ChatFeedActions, ChatMessagesFeed } from './ChatMessagesFeed';
 import { EmojiStickerDrawer } from './EmojiStickerDrawer';
 import { StickerPackPreviewModal } from './StickerPackPreviewModal';
 import { PhotoEditorModal, PhotoSendMeta } from './PhotoEditorModal';
-import { AttachSheetModal } from './AttachSheetModal';
+import { AttachSheetModal, AttachTabKey } from './AttachSheetModal';
 import { LiveGroupCallBanner } from './GroupCallOverlay';
 import { RightDrawerMode } from './RightInfoDrawer';
 import { DockedFormatBar, FloatingSelectionFormatPopup } from './MessageFormatEditor';
@@ -145,6 +145,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   };
   const [attachMenu, setAttachMenu] = useState<{ x: number; y: number; anchorRect?: SmartAnchorRect } | null>(null);
   const [showAttachModal, setShowAttachModal] = useState(false);
+  const [attachInitialTab, setAttachInitialTab] = useState<AttachTabKey>('media');
   const [photoEditorUrl, setPhotoEditorUrl] = useState('');
   const [showFormatBar, setShowFormatBar] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -887,6 +888,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     onToggleReaction: toggleReaction,
     onOpenComments: (m) => onChangeRightDrawer('comments', m),
     onOpenViewers: (m) => setReactionsDetailMsg(m),
+    onPauseGlobalAudio: () => {
+      if (globalAudioPlaying) toggleGlobalAudioPause();
+    },
   };
 
   const insertComposerString = (snippet: string, wrapSpace = false) => {
@@ -1325,7 +1329,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             type="button"
             className="tg-ctx-row"
             style={{ color: appTheme.text }}
-            onClick={() => { setAttachMenu(null); setShowAttachModal(true); }}
+            onClick={() => { setAttachMenu(null); setAttachInitialTab('media'); setShowAttachModal(true); }}
           >
             <FileText size={15} color={appTheme.accent} /> Фото, Файл, Опрос...
           </button>
@@ -1474,15 +1478,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <button type="button" onClick={() => stopVoiceRec(true)} className="tg-icon-btn" style={{ color: appTheme.accent }}><Send size={18} /></button>
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={startVoiceRec}
-            className="tg-icon-btn"
-            title="Голосовое сообщение"
-            style={{ color: appTheme.textSub }}
-          >
-            <Mic size={19} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            <button
+              type="button"
+              onClick={() => {
+                setAttachInitialTab('videonote');
+                setShowAttachModal(true);
+              }}
+              className="tg-icon-btn"
+              title="Записать видеокружок"
+              style={{ color: appTheme.textSub }}
+            >
+              <Video size={18} />
+            </button>
+            <button
+              type="button"
+              onClick={startVoiceRec}
+              className="tg-icon-btn"
+              title="Голосовое сообщение"
+              style={{ color: appTheme.textSub }}
+            >
+              <Mic size={19} />
+            </button>
+          </div>
         )}
 
         {showEmojiDrawer && !emojiDrawerDocked && (
@@ -1833,6 +1851,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       {/* Attach & PhotoEditor & PackPreview */}
       <AttachSheetModal
         visible={showAttachModal}
+        initialTab={attachInitialTab}
         canGiftPirozhki={!!partnerUid}
         onClose={() => setShowAttachModal(false)}
         onPickPhotoForEditor={(url) => setPhotoEditorUrl(url)}
@@ -1843,7 +1862,19 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         onSendLocation={async (title, lat, lng) => pushChatMessage({ ...buildBasePayload(), type: 'location', locTitle: title, lat, lng, text: `📍 ${title}` }, `📍 ${title}`)}
         onSendPirozhki={async (amount, note) => pushChatMessage({ ...buildBasePayload(), type: 'pirozhki_gift', amount, note, text: `🥧 Подарено ${amount} пирожков!${note ? `\n${note}` : ''}` }, `🥧 Подарок ${amount}`)}
         onSendContact={async (u) => pushChatMessage({ ...buildBasePayload(), type: 'text', text: `👤 Контакт: @${u.nick}` }, `👤 ${u.nick}`)}
-        onSendVideoNote={async (coverUrl, audioUrl, dur) => pushChatMessage({ ...buildBasePayload(), type: 'video_note', coverUrl, audioUrl, voiceUrl: audioUrl, duration: dur, text: '' }, `⭕ Кружок`)}
+        onSendVideoNote={async (coverUrl, videoUrl, dur) =>
+          pushChatMessage(
+            {
+              ...buildBasePayload(),
+              type: 'video_note',
+              videoUrl,
+              coverUrl,
+              duration: dur,
+              text: '',
+            },
+            `📹 Видеосообщение (${formatDuration(dur)})`
+          )
+        }
       />
 
       <PhotoEditorModal
