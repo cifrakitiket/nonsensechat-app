@@ -33,6 +33,7 @@ import { AccountsDevicesHiddenModal } from '../components/AccountsDevicesHiddenM
 import { SpecialBadges } from '../components/SpecialBadges';
 import { AiHubSettingsModal } from '../components/AiHubSettingsModal';
 import { AppInfoLegalReportModal, InfoModalMode } from '../components/AppInfoLegalReportModal';
+import { openAppInRuStore, requestRuStoreAppReview } from '../services/rustore';
 import { RADII } from '../theme/liquidGlass';
 
 export default function ProfileScreen({ navigation }: any) {
@@ -403,6 +404,28 @@ export default function ProfileScreen({ navigation }: any) {
             >
               <Text style={styles.settingIcon}>⚖️</Text>
               <Text style={[styles.settingText, { color: appTheme.text }]}>Правовая информация (152-ФЗ)</Text>
+              <Text style={styles.settingArrow}>›</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.settingItem}
+              onPress={() => {
+                requestRuStoreAppReview();
+              }}
+            >
+              <Text style={styles.settingIcon}>⭐</Text>
+              <Text style={[styles.settingText, { color: appTheme.text }]}>Оценить в RuStore</Text>
+              <Text style={styles.settingArrow}>›</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.settingItem}
+              onPress={() => {
+                openAppInRuStore();
+              }}
+            >
+              <Text style={styles.settingIcon}>🛍️</Text>
+              <Text style={[styles.settingText, { color: appTheme.text }]}>Страница в RuStore</Text>
               <Text style={styles.settingArrow}>›</Text>
             </TouchableOpacity>
 

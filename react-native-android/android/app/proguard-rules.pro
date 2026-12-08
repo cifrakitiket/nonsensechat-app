@@ -27,3 +27,10 @@
 # Keep Firebase Messaging & Core
 -keep class com.google.firebase.** { *; }
 -dontwarn com.google.firebase.**
+
+# Keep RuStore SDK & VKPNS Push SDK
+-keep class ru.rustore.sdk.** { *; }
+-keep class com.vk.push.** { *; }
+-dontwarn ru.rustore.sdk.**
+-dontwarn com.vk.push.**
+-dontwarn ru.ok.tracer.**

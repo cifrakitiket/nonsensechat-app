@@ -18,6 +18,7 @@ import {
   downloadAndInstallUpdate,
   openInstallSettings,
 } from '../services/firebase';
+import { startRuStoreNativeUpdate } from '../services/rustore';
 import { APP_VERSION } from '../constants/catalogs';
 import { GlassCard } from './GlassCard';
 
@@ -71,8 +72,18 @@ export const UpdateModalHost: React.FC = () => {
     ? `${totalMb} МБ`
     : '';
 
+  const isRuStore = updateInfo.source === 'rustore';
+
   const handleInstallPress = async () => {
     try {
+      if (isRuStore) {
+        setNeedPermission(false);
+        setDownloading(true);
+        setProgress(0);
+        await startRuStoreNativeUpdate(false);
+        setDownloading(false);
+        return;
+      }
       const allowed = await canInstallUpdates();
       if (!allowed) {
         setNeedPermission(true);
@@ -114,7 +125,7 @@ export const UpdateModalHost: React.FC = () => {
               Доступно обновление v{updateInfo.version}
             </Text>
             <Text style={[styles.sub, { color: appTheme.textSub }]}>
-              Текущая: v{APP_VERSION} {sizeLabel ? `· ${sizeLabel}` : ''} · VK Cloud
+              Текущая: v{APP_VERSION} {sizeLabel ? `· ${sizeLabel}` : ''} · {isRuStore ? 'RuStore' : 'VK Cloud'}
             </Text>
 
             {!!updateInfo.releaseNotes && (

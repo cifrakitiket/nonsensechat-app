@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Modal,
+  NativeModules,
   ScrollView,
   StyleSheet,
   Text,
@@ -28,7 +29,7 @@ export const StorageAndPrivacyModal: React.FC<StorageAndPrivacyModalProps> = ({
   visible,
   onClose,
 }) => {
-  const { me, chats, usersMap, appTheme, setPrivacyLastSeen, toggleBlockUser, showToast } = useApp();
+  const { me, chats, usersMap, appTheme, setPrivacyLastSeen, toggleBlockUser, deleteMyAccount, showDialog, showToast } = useApp();
   const [stats, setStats] = useState({ photos: 0, voice: 0, files: 0, text: 0 });
 
   useEffect(() => {
@@ -127,10 +128,15 @@ export const StorageAndPrivacyModal: React.FC<StorageAndPrivacyModalProps> = ({
               </View>
               <TouchableOpacity
                 style={[styles.clearBtn, { borderColor: appTheme.accent }]}
-                onPress={() => {
+                onPress={async () => {
                   triggerHaptic(15);
+                  let freedMb = '';
+                  try {
+                    const freed = Number(await NativeModules.NativeCoreModule?.clearMediaCache?.()) || 0;
+                    if (freed > 0) freedMb = ` (${fmtMb(freed)})`;
+                  } catch (_) {}
                   setStats({ photos: 2048, voice: 1024, files: 512, text: stats.text });
-                  showToast('Кэш очищен ✨', 'Временные медиафайлы удалены из памяти', 'success');
+                  showToast('Кэш очищен ✨', `Временные медиафайлы удалены из памяти${freedMb}`, 'success');
                 }}
               >
                 <Ionicons name="sparkles-outline" size={16} color={appTheme.accent} />
@@ -161,6 +167,45 @@ export const StorageAndPrivacyModal: React.FC<StorageAndPrivacyModalProps> = ({
                   </View>
                 ))
               )}
+            </View>
+
+            {/* Account Deletion (152-FZ & RuStore Compliance) */}
+            <View style={{ marginTop: 4 }}>
+              <Text style={[styles.secLabel, { color: appTheme.textSub }]}>
+                УПРАВЛЕНИЕ АККАУНТОМ (152-ФЗ)
+              </Text>
+              <TouchableOpacity
+                style={[
+                  styles.clearBtn,
+                  {
+                    borderColor: 'rgba(239,68,68,0.55)',
+                    backgroundColor: 'rgba(239,68,68,0.12)',
+                  },
+                ]}
+                onPress={() => {
+                  showDialog({
+                    title: 'Удаление аккаунта',
+                    message:
+                      'Профиль, никнейм и персональные настройки будут безвозвратно удалены в соответствии с 152-ФЗ. Продолжить?',
+                    buttons: [
+                      { text: 'Отмена', style: 'cancel' },
+                      {
+                        text: 'Удалить',
+                        style: 'destructive',
+                        onPress: async () => {
+                          onClose();
+                          await deleteMyAccount();
+                        },
+                      },
+                    ],
+                  });
+                }}
+              >
+                <Ionicons name="trash-outline" size={16} color="#ef4444" />
+                <Text style={{ color: '#ef4444', fontWeight: '800', fontSize: 13 }}>
+                  Удалить аккаунт и данные
+                </Text>
+              </TouchableOpacity>
             </View>
           </ScrollView>
         </GlassCard>

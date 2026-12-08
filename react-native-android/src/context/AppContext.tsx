@@ -1,7 +1,8 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { AppState, NativeModules, Platform } from 'react-native';
+import { AppState, DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 import {
   User,
+  deleteUser,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
@@ -22,6 +23,11 @@ import {
   triggerHaptic,
 } from '../services/firebase';
 import { CREATOR_UID } from '../constants/catalogs';
+import {
+  checkRuStoreNativeUpdate,
+  getRuStoreInfo,
+  getRuStorePushToken,
+} from '../services/rustore';
 import { AppThemeKey, LIQUID_THEMES, LiquidTheme } from '../theme/liquidGlass';
 
 export interface UserProfile {
@@ -295,6 +301,7 @@ interface AppContextValue {
   registerAccount: (email: string, nick: string, password: string) => Promise<void>;
   resetPassword: (loginInput: string) => Promise<string>;
   logout: () => Promise<void>;
+  deleteMyAccount: () => Promise<void>;
   openOrCreateDm: (targetUid: string) => Promise<ChatItem | null>;
   addFriendByNick: (nickOrUid: string) => Promise<ChatItem | null>;
   sendFriendRequest: (targetUid: string) => Promise<void>;
@@ -820,11 +827,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (deviceSessionId) {
       set(ref(rtdb, `users/${me.uid}/sessions/${deviceSessionId}`), {
         id: deviceSessionId,
-        device: Platform.OS === 'android' ? 'Android · NonsenseChat v3.1.7' : 'NonsenseChat Client',
+        device: Platform.OS === 'android' ? 'Android · NonsenseChat v3.1.8' : 'NonsenseChat Client',
         lastActive: Date.now(),
       }).catch(() => {});
     }
+    if (Platform.OS === 'android') {
+      getRuStorePushToken().then((tok) => {
+        if (tok) {
+          set(ref(rtdb, `users/${me.uid}/rustorePushToken`), tok).catch(() => {});
+        }
+      });
+    }
   }, [me?.uid, me?.nick, me?.avatar, deviceSessionId]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !me?.uid) return;
+    const sub = DeviceEventEmitter.addListener('onRuStorePushToken', (tok: string) => {
+      if (tok && me?.uid) {
+        set(ref(rtdb, `users/${me.uid}/rustorePushToken`), tok).catch(() => {});
+      }
+    });
+    return () => sub.remove();
+  }, [me?.uid]);
 
   // Global Floating Audio / Voice Player status poller & auto-next queue
   useEffect(() => {
@@ -1351,15 +1375,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (checkingUpdate) return;
     setCheckingUpdate(true);
     try {
+      const storeInfo = await getRuStoreInfo();
+      if (storeInfo.isRuStoreBuild || storeInfo.installerPackage === 'ru.vk.store') {
+        const rs = await checkRuStoreNativeUpdate();
+        if (rs.updateAvailable && rs.version) {
+          setUpdateInfo({
+            version: rs.version,
+            versionCode: rs.versionCode || 0,
+            apkUrl: 'rustore://update',
+            fileSize: rs.fileSize,
+            releaseNotes: rs.releaseNotes,
+            source: 'rustore',
+          });
+          return;
+        }
+        if (storeInfo.isRuStoreBuild) {
+          if (!silent) {
+            showToast('Обновлений нет', 'У вас установлена актуальная версия из RuStore', 'success');
+          }
+          return;
+        }
+      }
+
       const info = await checkVkCloudUpdate();
       if (info) {
-        setUpdateInfo(info);
+        setUpdateInfo({ ...info, source: 'vkcloud' });
       } else if (!silent) {
         showToast('Обновлений нет', 'У вас установлена последняя версия', 'success');
       }
     } catch (e: any) {
       if (!silent) {
-        showToast('Проверка обновлений', e?.message || 'Не удалось связаться с VK Cloud', 'error');
+        showToast('Проверка обновлений', e?.message || 'Не удалось проверить обновления', 'error');
       }
     } finally {
       setCheckingUpdate(false);
@@ -1803,6 +1849,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await signOut(auth);
   };
 
+  const deleteMyAccount = async () => {
+    const uid = me?.uid || authUser?.uid;
+    const nickLower = me?.nickLower || (me?.nick ? me.nick.toLowerCase() : '');
+    if (!uid) return;
+    if (Platform.OS === 'android') {
+      try {
+        await NativeModules.NotificationModule?.stopBackgroundSync?.();
+        NativeModules.NativeStorageModule?.removeItem?.('nc_tg_prefs_v1');
+      } catch (_) {}
+    }
+    try {
+      await remove(ref(rtdb, `users/${uid}`));
+      if (nickLower) {
+        await remove(ref(rtdb, `usernames/${nickLower}`));
+      }
+    } catch (_) {}
+    try {
+      if (auth.currentUser) {
+        await deleteUser(auth.currentUser);
+        return;
+      }
+    } catch (_) {}
+    await signOut(auth);
+  };
+
   const openOrCreateDm = async (targetUid: string): Promise<ChatItem | null> => {
     if (!me || !targetUid || targetUid === me.uid) return null;
     const existing = chats.find(
@@ -2084,6 +2155,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         registerAccount,
         resetPassword,
         logout,
+        deleteMyAccount,
         openOrCreateDm,
         addFriendByNick,
         sendFriendRequest,

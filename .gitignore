@@ -54,3 +54,10 @@ functions/.env
 .firebase/
 .claude/
 */.claude/
+
+# RuStore secrets & production keystores
+.env.rustore
+rustore/*.jks
+rustore/*.keystore
+rustore/keystore.properties
+dist-rustore/

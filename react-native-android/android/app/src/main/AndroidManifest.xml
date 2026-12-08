@@ -23,6 +23,14 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
+    <queries>
+        <package android:name="ru.vk.store" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="rustore" />
+        </intent>
+    </queries>
+
     <application
       android:name=".MainApplication"
       android:label="Беспонтовый Чат"
@@ -56,6 +64,12 @@
             <data android:scheme="https" android:host="nonsensechat.ru" />
             <data android:scheme="https" android:host="nonsensechattm-e5d18.web.app" />
         </intent-filter>
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="nonsensechat-rustore" />
+        </intent-filter>
       </activity>
           <service
         android:name=".FCMService"
@@ -67,6 +81,16 @@
       <service
         android:name=".NonsenseBackgroundService"
         android:exported="false" />
+      <meta-data
+        android:name="ru.rustore.sdk.pushclient.project_id"
+        android:value="${rustorePushProjectId}" />
+      <service
+        android:name=".RuStorePushService"
+        android:exported="true">
+        <intent-filter>
+            <action android:name="ru.rustore.sdk.pushclient.MESSAGING_EVENT" />
+        </intent-filter>
+      </service>
       <provider
         android:name="androidx.core.content.FileProvider"
         android:authorities="${applicationId}.fileprovider"

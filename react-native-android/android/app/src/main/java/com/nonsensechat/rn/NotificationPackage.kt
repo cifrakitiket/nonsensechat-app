@@ -15,7 +15,8 @@ class NotificationPackage : ReactPackage {
             VoiceRecorderModule(reactContext),
             AppUpdaterModule(reactContext),
             NativeCoreModule(reactContext),
-            VideoNoteRecorderModule(reactContext)
+            VideoNoteRecorderModule(reactContext),
+            RuStoreModule(reactContext)
         )
     }
 

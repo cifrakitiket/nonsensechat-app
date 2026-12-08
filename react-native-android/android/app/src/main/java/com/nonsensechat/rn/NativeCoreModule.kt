@@ -6,6 +6,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.WritableArray
+import java.io.File
 import kotlin.concurrent.thread
 
 class NativeCoreModule(reactContext: ReactApplicationContext) :
@@ -40,6 +41,25 @@ class NativeCoreModule(reactContext: ReactApplicationContext) :
                 promise.resolve(path)
             } catch (e: Exception) {
                 promise.reject("RESOLVE_ERR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun clearMediaCache(promise: Promise) {
+        thread(start = true) {
+            try {
+                val mediaDir = File(reactApplicationContext.cacheDir, "nc_media")
+                var freed = 0L
+                if (mediaDir.exists()) {
+                    mediaDir.listFiles()?.forEach { f ->
+                        freed += f.length()
+                        f.delete()
+                    }
+                }
+                promise.resolve(freed.toDouble())
+            } catch (e: Exception) {
+                promise.resolve(0.0)
             }
         }
     }

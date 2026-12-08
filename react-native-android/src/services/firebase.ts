@@ -191,6 +191,7 @@ export interface AppUpdateInfo {
   fileSize?: number;
   publishedAt?: string;
   releaseNotes?: string;
+  source?: 'rustore' | 'vkcloud';
 }
 
 const VK_UPDATE_JSON_URL = 'https://hb.vkcs.cloud/noname/apk-version.json';
