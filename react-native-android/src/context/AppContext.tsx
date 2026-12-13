@@ -310,6 +310,7 @@ interface AppContextValue {
   createGroupOrChannel: (type: 'group' | 'channel', name: string, desc?: string) => Promise<ChatItem | null>;
   updateMyProfile: (patch: Partial<UserProfile>) => Promise<void>;
   grantSelfPirozhki: (amount: number) => Promise<void>;
+  creditPirozhkiPurchase: (amount: number, purchaseId: string, sourceLabel: string) => Promise<boolean>;
   giftPirozhki: (targetUid: string, amount: number, note?: string) => Promise<void>;
   buyThemeOrFrame: (themeId: string, frameId: string, totalCost: number) => Promise<void>;
   equipThemeAndFrame: (themeId: string, frameId: string) => Promise<void>;
@@ -827,7 +828,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (deviceSessionId) {
       set(ref(rtdb, `users/${me.uid}/sessions/${deviceSessionId}`), {
         id: deviceSessionId,
-        device: Platform.OS === 'android' ? 'Android · NonsenseChat v3.1.8' : 'NonsenseChat Client',
+        device: Platform.OS === 'android' ? 'Android · NonsenseChat v3.1.9' : 'NonsenseChat Client',
         lastActive: Date.now(),
       }).catch(() => {});
     }
@@ -1117,6 +1118,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     setLastWheelSpinAt(now);
     triggerHaptic(28);
+  };
+
+  const creditPirozhkiPurchase = async (
+    amount: number,
+    purchaseId: string,
+    sourceLabel: string
+  ): Promise<boolean> => {
+    if (!me || !purchaseId) return false;
+    const safeId = purchaseId.replace(/[.#$\[\]/]/g, '_');
+    const existing = await get(ref(rtdb, `users/${me.uid}/pirozhki_purchases/${safeId}`));
+    if (existing.exists()) {
+      return false;
+    }
+    const amt = Math.max(1, Math.floor(amount));
+    const balSnap = await get(ref(rtdb, `users/${me.uid}/pirozhki`));
+    const curBal = parseInt(String(balSnap.val() ?? me.pirozhki ?? 0), 10) || 0;
+    const now = Date.now();
+    await set(ref(rtdb, `users/${me.uid}/pirozhki_purchases/${safeId}`), {
+      amount: amt,
+      source: sourceLabel,
+      at: now,
+    });
+    await update(ref(rtdb, `users/${me.uid}`), { pirozhki: curBal + amt });
+    await set(ref(rtdb, `users/${me.uid}/pirozhki_history/${now}`), {
+      amount: amt,
+      timestamp: now,
+      type: 'in_app_purchase',
+      note: `🥟 Покупка в приложении (${sourceLabel}, +${amt} 🥟)`,
+    });
+    triggerHaptic(24);
+    return true;
   };
 
   const grantPirozhkiToUser = async (targetUid: string, amount: number) => {
@@ -2164,6 +2196,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createGroupOrChannel,
         updateMyProfile,
         grantSelfPirozhki,
+        creditPirozhkiPurchase,
         giftPirozhki,
         buyThemeOrFrame,
         equipThemeAndFrame,

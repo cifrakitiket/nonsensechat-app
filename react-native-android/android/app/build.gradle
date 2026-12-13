@@ -13,6 +13,7 @@ def enableProguardInReleaseBuilds = true
 def jscFlavor = 'org.webkit:android-jsc:+'
 def isRustoreBuild = project.hasProperty("rustoreBuild") && project.property("rustoreBuild").toString().toBoolean()
 def rustorePushProjectId = System.getenv("RUSTORE_PUSH_PROJECT_ID") ?: (project.hasProperty("rustorePushProjectId") ? project.property("rustorePushProjectId").toString() : "")
+def rustoreConsoleAppId = System.getenv("RUSTORE_CONSOLE_APP_ID") ?: (project.hasProperty("rustoreConsoleAppId") ? project.property("rustoreConsoleAppId").toString() : "0")
 def rustoreKeystoreFile = rootProject.file("../../rustore/nonsensechat-rustore.jks")
 def rustorePropsFile = rootProject.file("../../rustore/keystore.properties")
 def rustoreProps = new Properties()
@@ -33,11 +34,15 @@ android {
         applicationId "com.nonsensechat.rn"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 3108
-        versionName "3.1.8"
+        versionCode 3109
+        versionName "3.1.9"
         resConfigs "ru", "en"
         buildConfigField "boolean", "IS_RUSTORE_BUILD", isRustoreBuild.toString()
-        manifestPlaceholders = [rustorePushProjectId: rustorePushProjectId]
+        buildConfigField "String", "RUSTORE_CONSOLE_APP_ID", "\"${rustoreConsoleAppId}\""
+        manifestPlaceholders = [
+            rustorePushProjectId: rustorePushProjectId,
+            rustoreConsoleAppId: rustoreConsoleAppId
+        ]
         ndk {
             abiFilters "arm64-v8a"
         }
@@ -105,11 +110,12 @@ dependencies {
     implementation "com.google.firebase:firebase-database-ktx"
     implementation "com.facebook.fresco:animated-gif:3.1.3"
 
-    // Official RuStore SDKs (In-App Updates, Ratings & Reviews, Install Referrer, Push)
+    // Official RuStore SDKs (In-App Updates, Ratings & Reviews, Install Referrer, Push, Pay)
     implementation platform("ru.rustore.sdk:bom:2026.10.01")
     implementation "ru.rustore.sdk:appupdate"
     implementation "ru.rustore.sdk:review"
     implementation "ru.rustore.sdk:installreferrer"
+    implementation "ru.rustore.sdk:pay"
     implementation "ru.rustore.sdk:pushclient:7.6.1"
 
     if (hermesEnabled.toBoolean()) {

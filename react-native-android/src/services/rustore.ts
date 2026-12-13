@@ -91,3 +91,61 @@ export async function getRuStorePushToken(): Promise<string | null> {
     return null;
   }
 }
+
+export interface RuStorePayAvailability {
+  available: boolean;
+  consoleAppIdConfigured: boolean;
+  reason?: string;
+}
+
+export interface RuStoreProductItem {
+  productId: string;
+  title: string;
+  description: string;
+  amountLabel: string;
+  price: number;
+  currency: string;
+}
+
+export async function checkRuStorePayAvailability(): Promise<RuStorePayAvailability> {
+  if (Platform.OS !== 'android' || !native?.checkRuStorePayAvailability) {
+    return { available: false, consoleAppIdConfigured: false, reason: 'unsupported' };
+  }
+  try {
+    return await native.checkRuStorePayAvailability();
+  } catch (e: any) {
+    return { available: false, consoleAppIdConfigured: false, reason: e?.message || 'error' };
+  }
+}
+
+export async function getRuStoreProducts(productIds: string[]): Promise<RuStoreProductItem[]> {
+  if (Platform.OS !== 'android' || !native?.getRuStoreProducts) {
+    return [];
+  }
+  try {
+    return (await native.getRuStoreProducts(productIds)) || [];
+  } catch (_) {
+    return [];
+  }
+}
+
+export async function purchaseRuStoreProduct(
+  productId: string,
+  userId: string,
+  userEmail = ''
+): Promise<{ ok: boolean; purchaseId: string; orderId: string; productId: string; sandbox: boolean }> {
+  if (Platform.OS !== 'android' || !native?.purchaseRuStoreProduct) {
+    throw new Error('RuStore Pay SDK недоступен на этом устройстве');
+  }
+  return await native.purchaseRuStoreProduct(productId, userId, userEmail);
+}
+
+export async function openInAppCheckout(
+  url: string,
+  title = 'Оплата в приложении'
+): Promise<{ status: 'completed' | 'cancelled' }> {
+  if (Platform.OS !== 'android' || !native?.openInAppCheckout) {
+    throw new Error('Встроенное окно оплаты недоступно');
+  }
+  return await native.openInAppCheckout(url, title);
+}

@@ -4,8 +4,8 @@ export const FEMALE_UIDS = new Set<string>([
   'ieg1YXWEzYNtxpFc7okSkhW041s1',
 ]);
 
-export const APP_VERSION = '3.1.8';
-export const APP_VERSION_CODE = 3108;
+export const APP_VERSION = '3.1.9';
+export const APP_VERSION_CODE = 3109;
 
 export interface ThemeItem {
   id: string;
@@ -188,11 +188,11 @@ export const PREFIX_SOUND_PRESETS: SoundPresetItem[] = [
 ];
 
 export const PIROZHKI_PACKS = [
-  { count: 50, priceRub: 21, hot: false },
-  { count: 100, priceRub: 42, hot: true },
-  { count: 250, priceRub: 105, hot: false },
-  { count: 500, priceRub: 210, hot: false },
-  { count: 1000, priceRub: 420, hot: false },
+  { productId: 'pirozhki_50', count: 50, priceRub: 21, hot: false },
+  { productId: 'pirozhki_100', count: 100, priceRub: 42, hot: true },
+  { productId: 'pirozhki_250', count: 250, priceRub: 105, hot: false },
+  { productId: 'pirozhki_500', count: 500, priceRub: 210, hot: false },
+  { productId: 'pirozhki_1000', count: 1000, priceRub: 420, hot: false },
 ];
 
 export const GIPHY_API_KEY = 'GlVGYHkr3WSBnllca54iNt0yFbjz7L65';

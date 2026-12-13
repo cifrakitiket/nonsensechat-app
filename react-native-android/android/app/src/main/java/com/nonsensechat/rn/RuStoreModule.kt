@@ -8,6 +8,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import ru.rustore.sdk.appupdate.listener.InstallStateUpdateListener
 import ru.rustore.sdk.appupdate.manager.RuStoreAppUpdateManager
@@ -18,6 +19,18 @@ import ru.rustore.sdk.appupdate.model.AppUpdateType
 import ru.rustore.sdk.appupdate.model.InstallStatus
 import ru.rustore.sdk.appupdate.model.UpdateAvailability
 import ru.rustore.sdk.core.util.RuStoreUtils
+import ru.rustore.sdk.pay.RuStorePayClient
+import ru.rustore.sdk.pay.model.AppUserEmail
+import ru.rustore.sdk.pay.model.AppUserId
+import ru.rustore.sdk.pay.model.DeveloperPayload
+import ru.rustore.sdk.pay.model.OrderId
+import ru.rustore.sdk.pay.model.PreferredPurchaseType
+import ru.rustore.sdk.pay.model.ProductId
+import ru.rustore.sdk.pay.model.ProductPurchase
+import ru.rustore.sdk.pay.model.ProductPurchaseParams
+import ru.rustore.sdk.pay.model.PurchaseAvailabilityResult
+import ru.rustore.sdk.pay.model.Quantity
+import ru.rustore.sdk.pay.model.SdkTheme
 import ru.rustore.sdk.pushclient.RuStorePushClient
 import ru.rustore.sdk.review.RuStoreReviewManagerFactory
 
@@ -303,6 +316,173 @@ class RuStoreModule(reactContext: ReactApplicationContext) :
             }
         } catch (_: Throwable) {
             promise.resolve(RuStorePushService.getSavedToken(reactApplicationContext))
+        }
+    }
+
+    @ReactMethod
+    fun checkRuStorePayAvailability(promise: Promise) {
+        val consoleConfigured =
+            BuildConfig.RUSTORE_CONSOLE_APP_ID.isNotBlank() && BuildConfig.RUSTORE_CONSOLE_APP_ID != "0"
+        if (!consoleConfigured) {
+            val map = Arguments.createMap().apply {
+                putBoolean("available", false)
+                putBoolean("consoleAppIdConfigured", false)
+                putString("reason", "console_app_id_not_set")
+            }
+            promise.resolve(map)
+            return
+        }
+        try {
+            RuStorePayClient.instance.getPurchaseInteractor().getPurchaseAvailability()
+                .addOnSuccessListener { result ->
+                    val ok = result is PurchaseAvailabilityResult.Available
+                    val reason = if (result is PurchaseAvailabilityResult.Unavailable) {
+                        result.cause.message ?: "unavailable"
+                    } else {
+                        ""
+                    }
+                    val map = Arguments.createMap().apply {
+                        putBoolean("available", ok)
+                        putBoolean("consoleAppIdConfigured", true)
+                        putString("reason", reason)
+                    }
+                    promise.resolve(map)
+                }
+                .addOnFailureListener { err ->
+                    val map = Arguments.createMap().apply {
+                        putBoolean("available", false)
+                        putBoolean("consoleAppIdConfigured", true)
+                        putString("reason", err.message ?: "unavailable")
+                    }
+                    promise.resolve(map)
+                }
+        } catch (e: Throwable) {
+            val map = Arguments.createMap().apply {
+                putBoolean("available", false)
+                putBoolean("consoleAppIdConfigured", consoleConfigured)
+                putString("reason", e.message ?: "error")
+            }
+            promise.resolve(map)
+        }
+    }
+
+    @ReactMethod
+    fun getRuStoreProducts(productIds: ReadableArray, promise: Promise) {
+        try {
+            val ids = mutableListOf<ProductId>()
+            for (i in 0 until productIds.size()) {
+                val id = productIds.getString(i)
+                if (!id.isNullOrBlank()) ids.add(ProductId(id))
+            }
+            if (ids.isEmpty()) {
+                promise.resolve(Arguments.createArray())
+                return
+            }
+            RuStorePayClient.instance.getProductInteractor().getProducts(ids)
+                .addOnSuccessListener { list ->
+                    val arr = Arguments.createArray()
+                    for (p in list) {
+                        val item = Arguments.createMap().apply {
+                            putString("productId", p.productId.value)
+                            putString("title", p.title.value)
+                            putString("description", p.description?.value ?: "")
+                            putString("amountLabel", p.amountLabel?.value ?: "")
+                            putDouble("price", p.price?.value?.toDouble() ?: 0.0)
+                            putString("currency", p.currency?.value ?: "RUB")
+                        }
+                        arr.pushMap(item)
+                    }
+                    promise.resolve(arr)
+                }
+                .addOnFailureListener {
+                    promise.resolve(Arguments.createArray())
+                }
+        } catch (_: Throwable) {
+            promise.resolve(Arguments.createArray())
+        }
+    }
+
+    @ReactMethod
+    fun purchaseRuStoreProduct(
+        productId: String,
+        userId: String,
+        userEmail: String,
+        promise: Promise
+    ) {
+        try {
+            val params = ProductPurchaseParams(
+                productId = ProductId(productId),
+                quantity = Quantity(1),
+                orderId = OrderId("nc_${System.currentTimeMillis()}"),
+                developerPayload = if (userId.isNotBlank()) DeveloperPayload(userId) else null,
+                appUserId = if (userId.isNotBlank()) AppUserId(userId) else null,
+                appUserEmail = if (userEmail.isNotBlank()) AppUserEmail(userEmail) else null
+            )
+            RuStorePayClient.instance.getPurchaseInteractor()
+                .purchase(params, PreferredPurchaseType.ONE_STEP, SdkTheme.DARK, null)
+                .addOnSuccessListener { result ->
+                    val map = Arguments.createMap().apply {
+                        putBoolean("ok", true)
+                        putString("purchaseId", result.purchaseId.value)
+                        putString("orderId", result.orderId?.value ?: "")
+                        putString("productId", result.productId.value)
+                        putBoolean("sandbox", result.sandbox)
+                    }
+                    promise.resolve(map)
+                }
+                .addOnFailureListener { err ->
+                    promise.reject("RUSTORE_PAY_ERR", err.message ?: "Покупка отменена или недоступна", err)
+                }
+        } catch (e: Throwable) {
+            promise.reject("RUSTORE_PAY_EXC", e.message ?: "Ошибка RuStore Pay", e)
+        }
+    }
+
+    @ReactMethod
+    fun getRuStorePurchases(promise: Promise) {
+        try {
+            RuStorePayClient.instance.getPurchaseInteractor().getPurchases(null, null, null)
+                .addOnSuccessListener { list ->
+                    val arr = Arguments.createArray()
+                    for (p in list) {
+                        if (p is ProductPurchase) {
+                            val item = Arguments.createMap().apply {
+                                putString("purchaseId", p.purchaseId.value)
+                                putString("productId", p.productId.value)
+                                putString("status", p.status.toString())
+                                putBoolean("sandbox", p.sandbox)
+                            }
+                            arr.pushMap(item)
+                        }
+                    }
+                    promise.resolve(arr)
+                }
+                .addOnFailureListener {
+                    promise.resolve(Arguments.createArray())
+                }
+        } catch (_: Throwable) {
+            promise.resolve(Arguments.createArray())
+        }
+    }
+
+    @ReactMethod
+    fun openInAppCheckout(url: String, title: String, promise: Promise) {
+        try {
+            InAppCheckoutActivity.onResultCallback = { status ->
+                val map = Arguments.createMap().apply {
+                    putString("status", status)
+                }
+                promise.resolve(map)
+            }
+            val intent = Intent(reactApplicationContext, InAppCheckoutActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(InAppCheckoutActivity.EXTRA_URL, url)
+                putExtra(InAppCheckoutActivity.EXTRA_TITLE, title)
+            }
+            reactApplicationContext.startActivity(intent)
+        } catch (e: Throwable) {
+            InAppCheckoutActivity.onResultCallback = null
+            promise.reject("CHECKOUT_ERR", e.message ?: "Не удалось открыть окно оплаты", e)
         }
     }
 }

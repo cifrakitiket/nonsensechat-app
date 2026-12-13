@@ -7,12 +7,18 @@ import {
   StyleSheet,
   TextInput,
   Image,
-  Linking,
   ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { onValue, ref } from 'firebase/database';
 import { rtdb } from '../services/firebase';
+import {
+  checkRuStorePayAvailability,
+  getRuStoreProducts,
+  openInAppCheckout,
+  purchaseRuStoreProduct,
+  RuStoreProductItem,
+} from '../services/rustore';
 import { useApp } from '../context/AppContext';
 import {
   CREATOR_UID,
@@ -33,6 +39,7 @@ export default function PirozhkiStoreScreen({ route, navigation }: any) {
     me,
     usersMap,
     grantSelfPirozhki,
+    creditPirozhkiPurchase,
     grantPirozhkiToUser,
     giftPirozhki,
     buyPrefix,
@@ -46,6 +53,8 @@ export default function PirozhkiStoreScreen({ route, navigation }: any) {
   const [selectedPack, setSelectedPack] = useState(PIROZHKI_PACKS[1]);
   const [customBuyCount, setCustomBuyCount] = useState('');
   const [payLoading, setPayLoading] = useState(false);
+  const [ruStorePayReady, setRuStorePayReady] = useState(false);
+  const [ruStoreProductsMap, setRuStoreProductsMap] = useState<Record<string, RuStoreProductItem>>({});
 
   const [grantAmount, setGrantAmount] = useState('500');
   const [grantTargetUid, setGrantTargetUid] = useState('');
@@ -74,14 +83,46 @@ export default function PirozhkiStoreScreen({ route, navigation }: any) {
     return () => unsub();
   }, [me?.uid]);
 
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      const avail = await checkRuStorePayAvailability();
+      if (!mounted) return;
+      setRuStorePayReady(!!avail.available);
+      if (avail.available) {
+        const list = await getRuStoreProducts(PIROZHKI_PACKS.map((p) => p.productId));
+        if (!mounted) return;
+        const map: Record<string, RuStoreProductItem> = {};
+        list.forEach((item) => {
+          map[item.productId] = item;
+        });
+        setRuStoreProductsMap(map);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   const customCountNum = Math.max(0, parseInt(customBuyCount.replace(/[^0-9]/g, ''), 10) || 0);
   const activeBuyCount = customCountNum >= 10 ? customCountNum : selectedPack.count;
   const activeBuyRub = customCountNum >= 10 ? Math.max(5, Math.round(customCountNum * 0.42)) : selectedPack.priceRub;
+  const useRuStoreSdkNow = ruStorePayReady && customCountNum < 10 && !!selectedPack.productId;
+  const selectedRuStoreProduct = ruStoreProductsMap[selectedPack.productId];
 
-  const handleYooKassaCheckout = async () => {
+  const handleInAppPurchase = async () => {
     if (!me) return;
     setPayLoading(true);
     try {
+      if (useRuStoreSdkNow) {
+        const res = await purchaseRuStoreProduct(selectedPack.productId, me.uid, me.email || '');
+        if (res?.ok && res.purchaseId) {
+          await creditPirozhkiPurchase(selectedPack.count, res.purchaseId, 'RuStore Pay');
+          showToast('Оплата успешна 🎉', `Начислено +${selectedPack.count} 🥟!`, 'success');
+        }
+        return;
+      }
+
       const resp = await fetch('https://nonsensechat-web-5vve.vercel.app/api/create-payment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -90,18 +131,27 @@ export default function PirozhkiStoreScreen({ route, navigation }: any) {
           pirozhki: activeBuyCount,
           uid: me.uid,
           email: me.email || '',
-          returnUrl: 'https://nonsensechat.ru/',
+          returnUrl: 'nonsensechat://payment-done',
           description: `Покупка ${activeBuyCount} пирожков в NonsenseChat (Android)`,
         }),
       });
       const data = await resp.json().catch(() => null);
       if (data && data.confirmationUrl) {
-        await Linking.openURL(data.confirmationUrl);
+        const checkoutRes = await openInAppCheckout(
+          data.confirmationUrl,
+          `Оплата ${activeBuyRub} ₽ (${activeBuyCount} 🥟)`
+        );
+        if (checkoutRes?.status === 'completed') {
+          showToast('Платёж обрабатывается 🥟', 'Пирожки поступят на баланс в течение нескольких секунд', 'success');
+        }
       } else {
-        showToast('Ошибка ЮKassa', 'Сервер оплаты не вернул ссылку.', 'error');
+        showToast('Ошибка оплаты', 'Сервер оплаты не вернул форму платежа.', 'error');
       }
     } catch (e: any) {
-      showToast('Ошибка сети', e?.message || 'Не удалось создать платёж', 'error');
+      const msg = String(e?.message || 'Не удалось завершить покупку');
+      if (!msg.toLowerCase().includes('cancel')) {
+        showToast('Оплата', msg, 'error');
+      }
     } finally {
       setPayLoading(false);
     }
@@ -285,32 +335,38 @@ export default function PirozhkiStoreScreen({ route, navigation }: any) {
                         style={{ width: 28, height: 28, marginBottom: 4 }}
                       />
                       <Text style={styles.packCount}>{p.count} шт.</Text>
-                      <Text style={styles.packPrice}>{p.priceRub}.00 ₽</Text>
+                      <Text style={styles.packPrice}>
+                        {ruStoreProductsMap[p.productId]?.amountLabel || `${p.priceRub}.00 ₽`}
+                      </Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
 
-              <TextInput
-                style={[styles.input, { marginBottom: 12, backgroundColor: appTheme.glassInput }]}
-                keyboardType="numeric"
-                value={customBuyCount}
-                onChangeText={setCustomBuyCount}
-                placeholder="Или введите своё количество (от 10 шт.)"
-                placeholderTextColor="#64748b"
-              />
+              {!ruStorePayReady && (
+                <TextInput
+                  style={[styles.input, { marginBottom: 12, backgroundColor: appTheme.glassInput }]}
+                  keyboardType="numeric"
+                  value={customBuyCount}
+                  onChangeText={setCustomBuyCount}
+                  placeholder="Или введите своё количество (от 10 шт.)"
+                  placeholderTextColor="#64748b"
+                />
+              )}
 
               <ScalePressable
                 haptic
                 style={[styles.checkoutBtn, payLoading && { opacity: 0.6 }]}
                 disabled={payLoading}
-                onPress={handleYooKassaCheckout}
+                onPress={handleInAppPurchase}
               >
                 {payLoading ? (
                   <ActivityIndicator color="#000" />
                 ) : (
                   <Text style={styles.checkoutText}>
-                    Оплатить {activeBuyRub} ₽ ({activeBuyCount} 🥟) через ЮKassa / СБП
+                    {useRuStoreSdkNow
+                      ? `Купить ${selectedPack.count} 🥟 через RuStore Pay (${selectedRuStoreProduct?.amountLabel || `${selectedPack.priceRub} ₽`})`
+                      : `Оплатить ${activeBuyRub} ₽ (${activeBuyCount} 🥟) в приложении`}
                   </Text>
                 )}
               </ScalePressable>

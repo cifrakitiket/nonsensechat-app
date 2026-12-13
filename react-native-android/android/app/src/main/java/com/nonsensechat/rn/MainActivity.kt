@@ -1,10 +1,12 @@
 package com.nonsensechat.rn
 
 import android.content.Intent
+import android.os.Bundle
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
+import ru.rustore.sdk.pay.RuStorePayClient
 
 class MainActivity : ReactActivity() {
 
@@ -21,9 +23,21 @@ class MainActivity : ReactActivity() {
   override fun createReactActivityDelegate(): ReactActivityDelegate =
       DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled)
 
+  override fun onCreate(savedInstanceState: Bundle?) {
+      super.onCreate(savedInstanceState)
+      if (savedInstanceState == null) {
+          try {
+              intent?.let { RuStorePayClient.instance.getIntentInteractor().proceedIntent(it) }
+          } catch (_: Throwable) {}
+      }
+  }
+
   override fun onNewIntent(intent: Intent?) {
       super.onNewIntent(intent)
       setIntent(intent)
+      try {
+          intent?.let { RuStorePayClient.instance.getIntentInteractor().proceedIntent(it) }
+      } catch (_: Throwable) {}
       val chatId = intent?.getStringExtra("chatId")
           ?: intent?.getStringExtra("openChat")
           ?: intent?.data?.lastPathSegment

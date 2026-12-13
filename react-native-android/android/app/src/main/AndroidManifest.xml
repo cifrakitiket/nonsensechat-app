@@ -84,6 +84,17 @@
       <meta-data
         android:name="ru.rustore.sdk.pushclient.project_id"
         android:value="${rustorePushProjectId}" />
+      <meta-data
+        android:name="console_app_id_value"
+        android:value="${rustoreConsoleAppId}" />
+      <meta-data
+        android:name="sdk_pay_scheme_value"
+        android:value="nonsensechat-rustore" />
+      <activity
+        android:name=".InAppCheckoutActivity"
+        android:exported="false"
+        android:theme="@style/AppTheme"
+        android:configChanges="keyboard|keyboardHidden|orientation|screenSize" />
       <service
         android:name=".RuStorePushService"
         android:exported="true">

@@ -2,7 +2,8 @@
 
 ## 1. Подготовленные файлы и SDK
 В проект полностью интегрированы:
-- **RuStore SDK**: `appupdate` (обновления внутри RuStore), `review` (оценка и отзывы), `installreferrer`, `pushclient:7.6.1` (`RuStorePushService`) через `ru.rustore.sdk:bom:2026.10.01`.
+- **RuStore SDK**: `appupdate` (обновления внутри RuStore), `review` (оценка и отзывы), `installreferrer`, `pay` (нативные покупки внутри приложения), `pushclient:7.6.1` (`RuStorePushService`) через `ru.rustore.sdk:bom:2026.10.01`.
+- **Покупки внутри приложения (SKU для Консоли RuStore → Монетизация → Товары)**: `pirozhki_50`, `pirozhki_100`, `pirozhki_250`, `pirozhki_500`, `pirozhki_1000`. Укажите `RUSTORE_CONSOLE_APP_ID` в `.env.rustore` (или `-PrustoreConsoleAppId=...`). Без него оплата открывается во встроенном окне внутри приложения (`InAppCheckoutActivity`), без выхода в браузер.
 - **Разделение сборок**:
   - `build-rustore.bat [версия]` (`-PrustoreBuild=true`) — удаляет `REQUEST_INSTALL_PACKAGES` из манифеста, подписывает боевым ключом `CN=NonsenseChat` (`rustore/nonsensechat-rustore.jks`) и собирает **APK + AAB** в `dist-rustore\`.
   - `build-and-upload-apk.bat [версия]` — собирает прямой OTA APK для VK Cloud S3.

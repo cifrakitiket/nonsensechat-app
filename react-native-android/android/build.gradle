@@ -23,6 +23,17 @@ apply plugin: "com.facebook.react.rootproject"
 
 allprojects {
     repositories {
+        exclusiveContent {
+            forRepository {
+                maven {
+                    url = uri("https://nexus-external.rustore.ru/repository/maven-rustore-exposed")
+                }
+            }
+            filter {
+                includeGroupByRegex("ru\\.rustore\\..*")
+                includeGroupByRegex("com\\.vk\\.push.*")
+            }
+        }
         google()
         mavenCentral()
         maven {
