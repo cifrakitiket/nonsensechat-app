@@ -1,7 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { Image, Linking, Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Image, Linking, NativeModules, Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { triggerHaptic } from '../services/firebase';
 import { UserProfile } from '../context/AppContext';
+
+function copyCodeNative(code: string, onCopyCode?: (code: string) => void) {
+  try {
+    if (NativeModules.NativeCoreModule?.copyToClipboard) {
+      NativeModules.NativeCoreModule.copyToClipboard(code);
+    }
+  } catch (_) {}
+  if (onCopyCode) onCopyCode(code);
+}
 
 interface FormattedMessageTextProps {
   text: string;
@@ -75,9 +84,9 @@ function InlineFormattedLine({
 }) {
   const [revealedMap, setRevealedMap] = useState<Record<number, boolean>>({});
 
-  // Tokenize: ||spoiler||, `code`, **bold**, ~~strike~~, *italic*, https://url, @mention, #hashtag, mm:ss timecode
+  // Tokenize: ||spoiler||, `code`, [label](url), **bold**, __underline__, ~~strike~~, *italic*, https://url, @mention, #hashtag, mm:ss timecode
   const tokenRegex =
-    /(\|\|[^|\n]+\|\||`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|https?:\/\/[^\s<>"']+|@[a-zA-Zа-яА-ЯёЁ0-9_]+|#[a-zA-Zа-яА-ЯёЁ0-9_]+|\b\d{1,2}:\d{2}\b)/g;
+    /(\|\|[^|\n]+\|\||`[^`\n]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\*[^*\n]+\*|https?:\/\/[^\s<>"']+|@[a-zA-Zа-яА-ЯёЁ0-9_]+|#[a-zA-Zа-яА-ЯёЁ0-9_]+|\b\d{1,2}:\d{2}\b)/g;
   const parts = line.split(tokenRegex);
 
   const baseStyle = {
@@ -115,13 +124,29 @@ function InlineFormattedLine({
               key={idx}
               onPress={() => {
                 triggerHaptic(10);
-                if (onCopyCode) onCopyCode(codeVal);
-                else Share.share({ message: codeVal }).catch(() => {});
+                if (NativeModules.NativeCoreModule?.copyToClipboard || onCopyCode) {
+                  copyCodeNative(codeVal, onCopyCode);
+                } else {
+                  Share.share({ message: codeVal }).catch(() => {});
+                }
               }}
               style={[styles.codeInline, { fontSize: Math.max(12, fontSize - 1) }]}
             >
               {' '}
               {codeVal}{' '}
+            </Text>
+          );
+        }
+
+        const mdLink = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/i);
+        if (mdLink) {
+          return (
+            <Text
+              key={idx}
+              onPress={() => Linking.openURL(mdLink[2]).catch(() => {})}
+              style={[baseStyle, { color: accent, textDecorationLine: 'underline', fontWeight: '600' }]}
+            >
+              {mdLink[1]}
             </Text>
           );
         }
@@ -148,6 +173,15 @@ function InlineFormattedLine({
             highlightQuery || '',
             [baseStyle, { fontWeight: '800' }],
             `b_${idx}`
+          );
+        }
+
+        if (part.startsWith('__') && part.endsWith('__') && part.length > 4) {
+          return renderHighlighted(
+            part.slice(2, -2),
+            highlightQuery || '',
+            [baseStyle, { textDecorationLine: 'underline' }],
+            `u_${idx}`
           );
         }
 
@@ -236,7 +270,101 @@ function InlineFormattedLine({
   );
 }
 
-export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
+interface MdBlock {
+  kind: 'code' | 'quote' | 'lines';
+  lang?: string;
+  lines: string[];
+}
+
+function splitMarkdownBlocks(rawText: string): MdBlock[] {
+  const blocks: MdBlock[] = [];
+  const allLines = String(rawText).split('\n');
+  let i = 0;
+
+  while (i < allLines.length) {
+    const line = allLines[i];
+    const fenceOpen = line.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
+    if (fenceOpen) {
+      const codeLines: string[] = [];
+      let j = i + 1;
+      let closed = false;
+      while (j < allLines.length) {
+        if (/^```\s*$/.test(allLines[j])) {
+          closed = true;
+          break;
+        }
+        codeLines.push(allLines[j]);
+        j++;
+      }
+      if (closed) {
+        blocks.push({ kind: 'code', lang: fenceOpen[1] || '', lines: codeLines });
+        i = j + 1;
+        continue;
+      }
+    }
+
+    if (/^\s*>\s?/.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < allLines.length && /^\s*>\s?/.test(allLines[i])) {
+        quoteLines.push(allLines[i].replace(/^\s*>\s?/, ''));
+        i++;
+      }
+      blocks.push({ kind: 'quote', lines: quoteLines });
+      continue;
+    }
+
+    const last = blocks[blocks.length - 1];
+    if (last && last.kind === 'lines') last.lines.push(line);
+    else blocks.push({ kind: 'lines', lines: [line] });
+    i++;
+  }
+
+  return blocks;
+}
+
+const CodeFenceCard: React.FC<{
+  lang: string;
+  code: string;
+  accent: string;
+  fontSize: number;
+  onCopyCode?: (code: string) => void;
+}> = ({ lang, code, accent, fontSize, onCopyCode }) => {
+  const [copied, setCopied] = useState(false);
+  return (
+    <View style={styles.codeFenceBox}>
+      <View style={styles.codeFenceHeader}>
+        <Text style={[styles.codeFenceLang, { color: accent }]}>
+          {(lang || 'code').toUpperCase()}
+        </Text>
+        <TouchableOpacity
+          activeOpacity={0.75}
+          onPress={() => {
+            triggerHaptic(10);
+            copyCodeNative(code, onCopyCode);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1400);
+          }}
+          style={styles.codeFenceCopyBtn}
+        >
+          <Text style={[styles.codeFenceCopyText, copied && { color: '#4ade80' }]}>
+            {copied ? '✓ Скопировано' : '📋 Копировать'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+      <Text
+        selectable
+        style={[
+          styles.codeFenceBody,
+          { fontSize: Math.max(12, fontSize - 1.5), lineHeight: Math.round(Math.max(12, fontSize - 1.5) * 1.42) },
+        ]}
+      >
+        {code}
+      </Text>
+    </View>
+  );
+};
+
+export const FormattedMessageText: React.FC<FormattedMessageTextProps> = React.memo(({
   text,
   color,
   accent,
@@ -300,13 +428,13 @@ export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
     );
   }
 
-  const lines = String(text).split('\n');
+  const blocks = splitMarkdownBlocks(String(text));
 
-  const renderLineWithCustomEmojis = (lineStr: string, fSize: number, keyIdx: number) => {
+  const renderLineWithCustomEmojis = (lineStr: string, fSize: number, keyStr: string) => {
     if (!/\[ce:[^:\]]+:[^:\]]+\]/.test(lineStr)) {
       return (
         <InlineFormattedLine
-          key={keyIdx}
+          key={keyStr}
           line={lineStr}
           color={color}
           accent={accent}
@@ -324,7 +452,7 @@ export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
     const segments = lineStr.split(/(\[ce:[^:\]]+:[^:\]]+\])/g).filter((s) => s.length > 0);
     const ceSize = Math.round(fSize * 1.45);
     return (
-      <View key={keyIdx} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
+      <View key={keyStr} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
         {segments.flatMap((seg, sIdx) => {
           const ceMatch = seg.match(/^\[ce:([^:\]]+):([^:\]]+)\]$/);
           if (ceMatch) {
@@ -333,7 +461,7 @@ export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
             const uri = customEmojiMap?.[`${pid}:${iid}`];
             return (
               <TouchableOpacity
-                key={`ce_${keyIdx}_${sIdx}`}
+                key={`ce_${keyStr}_${sIdx}`}
                 activeOpacity={0.75}
                 onPress={() => {
                   triggerHaptic(8);
@@ -353,10 +481,9 @@ export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
               </TouchableOpacity>
             );
           }
-          // Split long text segments by spaces so flexWrap flows naturally around inline custom emojis
           return seg.split(/( )/).filter(Boolean).map((word, wIdx) => (
             <InlineFormattedLine
-              key={`w_${keyIdx}_${sIdx}_${wIdx}`}
+              key={`w_${keyStr}_${sIdx}_${wIdx}`}
               line={word}
               color={color}
               accent={accent}
@@ -376,15 +503,33 @@ export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
 
   return (
     <View style={{ gap: 4 }}>
-      {lines.map((line, i) => {
-        if (line.startsWith('> ')) {
+      {blocks.map((blk, bIdx) => {
+        if (blk.kind === 'code') {
           return (
-            <View key={i} style={[styles.quoteBox, { borderLeftColor: accent }]}>
-              {renderLineWithCustomEmojis(line.slice(2), Math.max(13, fontSize - 1), i)}
+            <CodeFenceCard
+              key={`code_${bIdx}`}
+              lang={blk.lang || ''}
+              code={blk.lines.join('\n')}
+              accent={accent}
+              fontSize={fontSize}
+              onCopyCode={onCopyCode}
+            />
+          );
+        }
+        if (blk.kind === 'quote') {
+          return (
+            <View key={`q_${bIdx}`} style={[styles.quoteBox, { borderLeftColor: accent }]}>
+              {blk.lines.map((ql, qIdx) =>
+                renderLineWithCustomEmojis(ql, Math.max(13, fontSize - 1), `ql_${bIdx}_${qIdx}`)
+              )}
             </View>
           );
         }
-        return renderLineWithCustomEmojis(line, fontSize, i);
+        return (
+          <React.Fragment key={`ln_${bIdx}`}>
+            {blk.lines.map((l, lIdx) => renderLineWithCustomEmojis(l, fontSize, `l_${bIdx}_${lIdx}`))}
+          </React.Fragment>
+        );
       })}
 
       {firstUrl && (
@@ -406,7 +551,7 @@ export const FormattedMessageText: React.FC<FormattedMessageTextProps> = ({
       )}
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   quoteBox: {
@@ -415,6 +560,45 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     backgroundColor: 'rgba(255,255,255,0.06)',
     borderRadius: 6,
+    gap: 2,
+  },
+  codeFenceBox: {
+    marginVertical: 3,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(8, 13, 23, 0.84)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
+  },
+  codeFenceHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+  },
+  codeFenceLang: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  codeFenceCopyBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: 'rgba(255,255,255,0.07)',
+  },
+  codeFenceCopyText: {
+    color: 'rgba(255,255,255,0.82)',
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  codeFenceBody: {
+    fontFamily: 'monospace',
+    color: '#a5f3fc',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
   },
   spoilerHidden: {
     backgroundColor: 'rgba(255,255,255,0.22)',

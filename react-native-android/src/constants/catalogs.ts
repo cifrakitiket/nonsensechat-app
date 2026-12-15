@@ -4,8 +4,8 @@ export const FEMALE_UIDS = new Set<string>([
   'ieg1YXWEzYNtxpFc7okSkhW041s1',
 ]);
 
-export const APP_VERSION = '3.1.9';
-export const APP_VERSION_CODE = 3109;
+export const APP_VERSION = '3.2.0';
+export const APP_VERSION_CODE = 3200;
 
 export interface ThemeItem {
   id: string;

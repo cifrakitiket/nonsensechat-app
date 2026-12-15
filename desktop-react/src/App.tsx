@@ -70,9 +70,13 @@ const DesktopShell: React.FC = () => {
       if (ev.action === 'global-search') setShowGlobalSearch(true);
     });
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      const inEditor = tag === 'TEXTAREA' || tag === 'INPUT' || (e.target as HTMLElement | null)?.isContentEditable;
-      if (e.ctrlKey && e.code === 'KeyK' && !inEditor) {
+      const el = e.target as HTMLInputElement | HTMLTextAreaElement | null;
+      const hasTextSelection =
+        (el?.tagName === 'TEXTAREA' || el?.tagName === 'INPUT') &&
+        typeof el.selectionStart === 'number' &&
+        typeof el.selectionEnd === 'number' &&
+        el.selectionEnd > el.selectionStart;
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK' && !hasTextSelection) {
         e.preventDefault();
         setShowGlobalSearch((v) => !v);
       } else if (e.ctrlKey && e.key === 'Tab') {

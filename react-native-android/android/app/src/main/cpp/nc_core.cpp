@@ -156,6 +156,54 @@ bool containsSeq(const std::vector<uint32_t>& hay, const std::vector<uint32_t>& 
     return false;
 }
 
+bool isWordSep(uint32_t cp) {
+    return cp == ' ' || cp == '_' || cp == '-' || cp == '.' || cp == '/' || cp == '@';
+}
+
+int scoreSeq(const std::vector<uint32_t>& hay, const std::vector<uint32_t>& ndl) {
+    if (ndl.empty()) return 1;
+    if (hay.empty()) return 0;
+
+    // 1. Exact prefix or substring check
+    if (hay.size() >= ndl.size()) {
+        const size_t limit = hay.size() - ndl.size();
+        for (size_t i = 0; i <= limit; ++i) {
+            bool match = true;
+            for (size_t j = 0; j < ndl.size(); ++j) {
+                if (hay[i + j] != ndl[j]) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                if (i == 0) return hay.size() == ndl.size() ? 1000 : 850;
+                if (isWordSep(hay[i - 1])) return 720 - static_cast<int>(i > 60 ? 60 : i);
+                return 540 - static_cast<int>(i > 80 ? 80 : i);
+            }
+        }
+    }
+
+    // 2. Fuzzy subsequence (Discord / Slack Quick Switcher style)
+    if (ndl.size() > hay.size() || ndl.size() < 2) return 0;
+    size_t ni = 0;
+    int bonus = 0;
+    size_t firstPos = 0;
+    size_t prevPos = 0;
+    for (size_t hi = 0; hi < hay.size() && ni < ndl.size(); ++hi) {
+        if (hay[hi] == ndl[ni]) {
+            if (ni == 0) firstPos = hi;
+            if (hi == 0 || isWordSep(hay[hi - 1])) bonus += 35;
+            else if (ni > 0 && hi == prevPos + 1) bonus += 24;
+            prevPos = hi;
+            ++ni;
+        }
+    }
+    if (ni < ndl.size()) return 0;
+    int spanPenalty = static_cast<int>((prevPos - firstPos) > 40 ? 40 : (prevPos - firstPos));
+    int score = 180 + bonus - spanPenalty;
+    return score > 40 ? score : 40;
+}
+
 } // namespace
 
 extern "C" {
@@ -278,6 +326,157 @@ Java_com_nonsensechat_rn_NativeCore_nativeFastSearchMatch(
 
     if (containsSeq(hay, ndlRu) || containsSeq(hay, ndlEn)) return JNI_TRUE;
     return JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_nonsensechat_rn_NativeCore_nativeFuzzyScore(
+    JNIEnv* env,
+    jobject /* this */,
+    jstring haystackJ,
+    jstring needleJ
+) {
+    if (!needleJ) return 1;
+    if (!haystackJ) return 0;
+
+    const char* hayChars = env->GetStringUTFChars(haystackJ, nullptr);
+    const char* ndlChars = env->GetStringUTFChars(needleJ, nullptr);
+    if (!hayChars || !ndlChars) {
+        if (hayChars) env->ReleaseStringUTFChars(haystackJ, hayChars);
+        if (ndlChars) env->ReleaseStringUTFChars(needleJ, ndlChars);
+        return 0;
+    }
+
+    const size_t ndlLen = std::strlen(ndlChars);
+    if (ndlLen == 0) {
+        env->ReleaseStringUTFChars(haystackJ, hayChars);
+        env->ReleaseStringUTFChars(needleJ, ndlChars);
+        return 1;
+    }
+
+    const size_t hayLen = std::strlen(hayChars);
+    auto hay = normalizeUtf8(hayChars, hayLen);
+    auto ndl = normalizeUtf8(ndlChars, ndlLen);
+
+    env->ReleaseStringUTFChars(haystackJ, hayChars);
+    env->ReleaseStringUTFChars(needleJ, ndlChars);
+
+    int best = scoreSeq(hay, ndl);
+    if (best >= 850) return best;
+
+    std::vector<uint32_t> ndlRu;
+    ndlRu.reserve(ndl.size());
+    std::vector<uint32_t> ndlEn;
+    ndlEn.reserve(ndl.size());
+    for (uint32_t cp : ndl) {
+        ndlRu.push_back(enToRuChar(cp));
+        ndlEn.push_back(ruToEnChar(cp));
+    }
+
+    int sRu = scoreSeq(hay, ndlRu);
+    if (sRu > best) best = sRu;
+    int sEn = scoreSeq(hay, ndlEn);
+    if (sEn > best) best = sEn;
+    return best;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_nonsensechat_rn_NativeCore_nativeSanitizePreview(
+    JNIEnv* env,
+    jobject /* this */,
+    jstring rawJ,
+    jint maxCharsJ
+) {
+    if (!rawJ) return env->NewStringUTF("");
+    const char* raw = env->GetStringUTFChars(rawJ, nullptr);
+    if (!raw) return env->NewStringUTF("");
+
+    const size_t len = std::strlen(raw);
+    const size_t cap = (maxCharsJ < 16) ? 16 : (maxCharsJ > 512 ? 512 : static_cast<size_t>(maxCharsJ));
+
+    std::string out;
+    out.reserve(len < cap * 3 ? len : cap * 3);
+
+    bool inHtmlTag = false;
+    bool prevSpace = true;
+    size_t outCodepoints = 0;
+    bool truncated = false;
+
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (inHtmlTag) {
+            if (c == '>') inHtmlTag = false;
+            ++i;
+            continue;
+        }
+        if (c == '<' && i + 1 < len &&
+            ((raw[i + 1] >= 'a' && raw[i + 1] <= 'z') ||
+             (raw[i + 1] >= 'A' && raw[i + 1] <= 'Z') ||
+             raw[i + 1] == '/')) {
+            inHtmlTag = true;
+            ++i;
+            continue;
+        }
+        // Replace [ce:pack:item] with ✨
+        if (c == '[' && i + 4 < len && raw[i + 1] == 'c' && raw[i + 2] == 'e' && raw[i + 3] == ':') {
+            const char* closeBr = std::strchr(raw + i + 4, ']');
+            if (closeBr && static_cast<size_t>(closeBr - (raw + i)) < 96) {
+                if (outCodepoints >= cap) {
+                    truncated = true;
+                    break;
+                }
+                out.append("\xE2\x9C\xA8"); // ✨
+                ++outCodepoints;
+                prevSpace = false;
+                i = static_cast<size_t>(closeBr - raw) + 1;
+                continue;
+            }
+        }
+        // Skip markdown formatting symbols (*, ~, |, `)
+        if (c == '*' || c == '~' || c == '|' || c == '`') {
+            ++i;
+            continue;
+        }
+        if (c == ' ' || c == '\n' || c == '\r' || c == '\t') {
+            if (!prevSpace) {
+                if (outCodepoints >= cap) {
+                    truncated = true;
+                    break;
+                }
+                out.push_back(' ');
+                ++outCodepoints;
+                prevSpace = true;
+            }
+            ++i;
+            continue;
+        }
+
+        // Copy full UTF-8 codepoint safely
+        size_t cpBytes = 1;
+        if ((c & 0x80) == 0) cpBytes = 1;
+        else if ((c & 0xE0) == 0xC0 && i + 1 < len) cpBytes = 2;
+        else if ((c & 0xF0) == 0xE0 && i + 2 < len) cpBytes = 3;
+        else if ((c & 0xF8) == 0xF0 && i + 3 < len) cpBytes = 4;
+
+        if (outCodepoints >= cap) {
+            truncated = true;
+            break;
+        }
+        out.append(raw + i, cpBytes);
+        ++outCodepoints;
+        prevSpace = false;
+        i += cpBytes;
+    }
+
+    while (!out.empty() && out.back() == ' ') {
+        out.pop_back();
+    }
+    if (truncated) {
+        out.append("\xE2\x80\xA6"); // …
+    }
+
+    env->ReleaseStringUTFChars(rawJ, raw);
+    return env->NewStringUTF(out.c_str());
 }
 
 JNIEXPORT jintArray JNICALL

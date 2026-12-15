@@ -1,5 +1,8 @@
 package com.nonsensechat.rn
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -17,6 +20,24 @@ class NativeCoreModule(reactContext: ReactApplicationContext) :
     @ReactMethod(isBlockingSynchronousMethod = true)
     fun fastSearchMatchSync(haystack: String, needle: String): Boolean {
         return NativeCore.fastSearchMatch(haystack, needle)
+    }
+
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    fun fuzzyScoreSync(haystack: String, needle: String): Int {
+        return NativeCore.fuzzyScore(haystack, needle)
+    }
+
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    fun sanitizePreviewSync(raw: String, maxChars: Int): String {
+        return NativeCore.sanitizePreview(raw, maxChars)
+    }
+
+    @ReactMethod
+    fun copyToClipboard(text: String) {
+        try {
+            val cm = reactApplicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("NonsenseChat", text))
+        } catch (_: Throwable) {}
     }
 
     @ReactMethod(isBlockingSynchronousMethod = true)

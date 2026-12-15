@@ -43,58 +43,203 @@ import { desktopBridge } from '@/services/desktopBridge';
 import { soundEngine } from '@/services/soundEngine';
 import { fileToDataUrl, formatTime } from '@/utils/formatters';
 
+const QS_EN_RU: Record<string, string> = {
+  q: 'й', w: 'ц', e: 'у', r: 'к', t: 'е', y: 'н', u: 'г', i: 'ш', o: 'щ', p: 'з', '[': 'х', ']': 'ъ',
+  a: 'ф', s: 'ы', d: 'в', f: 'а', g: 'п', h: 'р', j: 'о', k: 'л', l: 'д', ';': 'ж', "'": 'э',
+  z: 'я', x: 'ч', c: 'с', v: 'м', b: 'и', n: 'т', m: 'ь', ',': 'б', '.': 'ю', '`': 'е',
+};
+const QS_RU_EN: Record<string, string> = Object.fromEntries(
+  Object.entries(QS_EN_RU).map(([k, v]) => [v, k])
+);
+
+function qsScore(haystack: string, needleRaw: string): number {
+  const n0 = needleRaw.trim().toLowerCase().replace(/ё/g, 'е');
+  if (!n0) return 1;
+  const h = haystack.toLowerCase().replace(/ё/g, 'е');
+  if (!h) return 0;
+  const nRu = Array.from(n0).map((c) => QS_EN_RU[c] || c).join('');
+  const nEn = Array.from(n0).map((c) => QS_RU_EN[c] || c).join('');
+  const variants = Array.from(new Set([n0, nRu, nEn]));
+
+  let best = 0;
+  for (const ndl of variants) {
+    if (h === ndl) return 1000;
+    if (h.startsWith(ndl)) best = Math.max(best, 860);
+    else {
+      const idx = h.indexOf(ndl);
+      if (idx >= 0) best = Math.max(best, 600 - Math.min(80, idx));
+      else if (ndl.length >= 2 && ndl.length <= h.length) {
+        let ni = 0;
+        for (let hi = 0; hi < h.length && ni < ndl.length; hi++) {
+          if (h[hi] === ndl[ni]) ni++;
+        }
+        if (ni === ndl.length) best = Math.max(best, 220);
+      }
+    }
+  }
+  return best;
+}
+
 export const GlobalSearchModal: React.FC<{ visible: boolean; onClose: () => void }> = ({ visible, onClose }) => {
-  const { me, chats, usersMap, setActiveChatId, navigateToMessage, openOrCreateDm, appTheme } = useApp();
+  const { me, chats, usersMap, unreadMentionsMap, hiddenVaultChatIds, setActiveChatId, navigateToMessage, openOrCreateDm, appTheme } = useApp();
   const [q, setQ] = useState('');
+  const [activeIdx, setActiveIdx] = useState(0);
   const [ftsHits, setFtsHits] = useState<CachedSearchHit[]>([]);
 
   useEffect(() => {
+    if (visible) {
+      setQ('');
+      setActiveIdx(0);
+    }
+  }, [visible]);
+
+  useEffect(() => {
+    setActiveIdx(0);
     if (!visible) return;
     if (!q.trim()) {
       setFtsHits([]);
       return;
     }
     const timer = setTimeout(async () => {
-      const hits = await desktopBridge.searchCachedMessages(q.trim(), '', 30);
+      const hits = await desktopBridge.searchCachedMessages(q.trim(), '', 24);
       setFtsHits(hits);
-    }, 140);
+    }, 120);
     return () => clearTimeout(timer);
   }, [q, visible]);
 
   if (!visible) return null;
 
-  const lower = q.trim().replace(/^@+/, '').toLowerCase();
+  const lower = q.trim().replace(/^@+/, '');
+  const visibleChats = chats.filter((c) => !hiddenVaultChatIds.includes(c.id));
+
   const chatHits = lower
-    ? chats.filter((c) => {
-        const pid = c.type === 'dm' && me ? (c.members || []).find((m) => m !== me.uid) : undefined;
-        const nm = pid ? usersMap[pid]?.nick || '' : c.name || '';
-        return nm.toLowerCase().includes(lower) || String(c.lastMsg || '').toLowerCase().includes(lower);
-      }).slice(0, 8)
-    : [];
+    ? visibleChats
+        .map((c) => {
+          const pid = c.type === 'dm' && me ? (c.members || []).find((m) => m !== me.uid) : undefined;
+          const nm = c.type === 'saved' ? 'Избранное' : c.type === 'ai_hub' ? 'ИИ Хаб' : (pid ? usersMap[pid]?.nick : c.name) || 'Чат';
+          const score = Math.max(qsScore(nm, lower), Math.round(qsScore(String(c.lastMsg || ''), lower) * 0.65));
+          return { chat: c, name: nm, score };
+        })
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 8)
+        .map((x) => x.chat)
+    : [...visibleChats]
+        .sort(
+          (a, b) =>
+            ((unreadMentionsMap[b.id] || 0) - (unreadMentionsMap[a.id] || 0)) ||
+            ((b.unread || 0) - (a.unread || 0)) ||
+            ((b.lastMsgAt || 0) - (a.lastMsgAt || 0))
+        )
+        .slice(0, 8);
 
   const userHits = lower.length >= 2
-    ? Object.values(usersMap).filter((u) => u.uid !== me?.uid && u.nick.toLowerCase().includes(lower)).slice(0, 6)
+    ? Object.values(usersMap)
+        .filter((u) => u.uid !== me?.uid)
+        .map((u) => ({ user: u, score: qsScore(u.nick, lower) }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 5)
+        .map((x) => x.user)
     : [];
 
+  const navActions: Array<() => void> = [
+    ...chatHits.map((c) => () => {
+      setActiveChatId(c.id);
+      onClose();
+    }),
+    ...userHits.map((u) => async () => {
+      const c = await openOrCreateDm(u.uid);
+      if (c) setActiveChatId(c.id);
+      onClose();
+    }),
+    ...ftsHits.map((h) => () => {
+      navigateToMessage(h.chatId, h.id);
+      onClose();
+    }),
+  ];
+  const safeIdx = navActions.length > 0 ? Math.min(activeIdx, navActions.length - 1) : 0;
+
   return (
-    <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1300, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: 72 }}>
-      <div onClick={(e) => e.stopPropagation()} style={{ width: 540, maxWidth: '92vw', maxHeight: '76vh', background: appTheme.glassStrong, borderRadius: 20, border: `1px solid ${appTheme.border}`, padding: 16, backdropFilter: 'blur(24px)', display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderRadius: 12, background: appTheme.glassInput, border: `1px solid ${appTheme.border}` }}>
+    <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.52)', zIndex: 1300, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: 68 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ width: 548, maxWidth: '92vw', maxHeight: '76vh', background: appTheme.glassStrong, borderRadius: 18, border: `1px solid ${appTheme.border}`, padding: 14, backdropFilter: 'blur(24px)', display: 'flex', flexDirection: 'column', gap: 10, boxShadow: '0 22px 60px rgba(0,0,0,0.55)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 12, background: appTheme.glassInput, border: `1px solid ${appTheme.border}` }}>
           <Search size={16} color={appTheme.accent} />
-          <input type="text" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Поиск по сообщениям (Python SQLite FTS5), чатам и @юзерам..." style={{ flex: 1, background: 'transparent', border: 'none', color: appTheme.text, fontSize: 13.5 }} />
+          <input
+            type="text"
+            autoFocus
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown' && navActions.length > 0) {
+                e.preventDefault();
+                setActiveIdx((i) => (i + 1) % navActions.length);
+              } else if (e.key === 'ArrowUp' && navActions.length > 0) {
+                e.preventDefault();
+                setActiveIdx((i) => (i - 1 + navActions.length) % navActions.length);
+              } else if (e.key === 'Enter' && navActions[safeIdx]) {
+                e.preventDefault();
+                navActions[safeIdx]();
+              }
+            }}
+            placeholder="Быстрый переход (Ctrl+K) — чаты, @юзеры, сообщения (авто-раскладка EN↔RU)..."
+            style={{ flex: 1, background: 'transparent', border: 'none', color: appTheme.text, fontSize: 13.5 }}
+          />
+          <span style={{ fontSize: 10.5, color: appTheme.textSub, opacity: 0.7 }}>↑↓ Enter</span>
           <button type="button" onClick={onClose} style={{ background: 'transparent', border: 'none', color: appTheme.textSub, cursor: 'pointer' }}><X size={16} /></button>
         </div>
 
-        <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
           {chatHits.length > 0 && (
             <>
-              <div style={{ color: appTheme.accent, fontSize: 11, fontWeight: 700 }}>ЧАТЫ</div>
-              {chatHits.map((c) => {
+              <div style={{ color: appTheme.accent, fontSize: 11, fontWeight: 700, padding: '0 4px' }}>
+                {lower ? 'ЧАТЫ' : 'НЕДАВНИЕ И НЕПРОЧИТАННЫЕ'}
+              </div>
+              {chatHits.map((c, idx) => {
                 const pid = c.type === 'dm' && me ? (c.members || []).find((m) => m !== me.uid) : undefined;
-                const nm = c.type === 'saved' ? 'Избранное' : (pid ? usersMap[pid]?.nick : c.name) || 'Чат';
+                const partner = pid ? usersMap[pid] : undefined;
+                const nm = c.type === 'saved' ? '🔖 Избранное' : c.type === 'ai_hub' ? '🤖 ИИ Хаб' : (partner?.nick || c.name) || 'Чат';
+                const ava = c.type === 'saved' ? me?.avatar : partner?.avatar || c.avatar;
+                const isSelected = idx === safeIdx;
+                const mentions = unreadMentionsMap[c.id] || 0;
                 return (
-                  <button key={c.id} type="button" onClick={() => { setActiveChatId(c.id); onClose(); }} style={{ padding: '8px 10px', borderRadius: 10, border: 'none', background: 'rgba(255,255,255,0.05)', color: appTheme.text, textAlign: 'left', cursor: 'pointer', fontWeight: 700 }}>
-                    {nm} <span style={{ color: appTheme.textSub, fontWeight: 400, fontSize: 11.5 }}>— {String(c.lastMsg || '').slice(0, 60)}</span>
+                  <button
+                    key={c.id}
+                    type="button"
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    onClick={() => { setActiveChatId(c.id); onClose(); }}
+                    style={{
+                      padding: '7px 10px',
+                      borderRadius: 10,
+                      border: 'none',
+                      background: isSelected ? 'rgba(106,179,243,0.2)' : 'rgba(255,255,255,0.04)',
+                      color: appTheme.text,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                    }}
+                  >
+                    <FramedAvatar uri={ava} name={nm} size={32} online={partner?.online} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {nm}
+                      </div>
+                      <div style={{ color: appTheme.textSub, fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {String(c.lastMsg || 'Открыть чат').slice(0, 68)}
+                      </div>
+                    </div>
+                    {mentions > 0 && (
+                      <span style={{ padding: '1px 6px', borderRadius: 999, background: appTheme.accent, color: '#0e1621', fontSize: 11, fontWeight: 800 }}>
+                        @
+                      </span>
+                    )}
+                    {(c.unread || 0) > 0 && (
+                      <span style={{ padding: '1px 7px', borderRadius: 999, background: appTheme.accent, color: '#0e1621', fontSize: 11, fontWeight: 800 }}>
+                        {c.unread}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -103,25 +248,53 @@ export const GlobalSearchModal: React.FC<{ visible: boolean; onClose: () => void
 
           {userHits.length > 0 && (
             <>
-              <div style={{ color: appTheme.accent, fontSize: 11, fontWeight: 700, marginTop: 4 }}>ПОЛЬЗОВАТЕЛИ</div>
-              {userHits.map((u) => (
-                <button key={u.uid} type="button" onClick={async () => { const c = await openOrCreateDm(u.uid); if (c) setActiveChatId(c.id); onClose(); }} style={{ padding: '7px 10px', borderRadius: 10, border: 'none', background: 'rgba(255,255,255,0.05)', color: appTheme.text, textAlign: 'left', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <FramedAvatar uri={u.avatar} name={u.nick} size={28} />
-                  <span>@{u.nick}</span>
-                </button>
-              ))}
+              <div style={{ color: appTheme.accent, fontSize: 11, fontWeight: 700, marginTop: 4, padding: '0 4px' }}>ПОЛЬЗОВАТЕЛИ</div>
+              {userHits.map((u, uIdx) => {
+                const flatIdx = chatHits.length + uIdx;
+                const isSelected = flatIdx === safeIdx;
+                return (
+                  <button
+                    key={u.uid}
+                    type="button"
+                    onMouseEnter={() => setActiveIdx(flatIdx)}
+                    onClick={async () => { const c = await openOrCreateDm(u.uid); if (c) setActiveChatId(c.id); onClose(); }}
+                    style={{
+                      padding: '7px 10px', borderRadius: 10, border: 'none',
+                      background: isSelected ? 'rgba(106,179,243,0.2)' : 'rgba(255,255,255,0.04)',
+                      color: appTheme.text, textAlign: 'left', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8,
+                    }}
+                  >
+                    <FramedAvatar uri={u.avatar} name={u.nick} size={28} online={u.online} />
+                    <span style={{ fontWeight: 600, fontSize: 13 }}>@{u.nick}</span>
+                  </button>
+                );
+              })}
             </>
           )}
 
           {ftsHits.length > 0 && (
             <>
-              <div style={{ color: '#34d399', fontSize: 11, fontWeight: 700, marginTop: 4 }}>СООБЩЕНИЯ (SQLite FTS5)</div>
-              {ftsHits.map((h) => (
-                <button key={`${h.chatId}_${h.id}`} type="button" onClick={() => { navigateToMessage(h.chatId, h.id); onClose(); }} style={{ padding: '8px 10px', borderRadius: 10, border: 'none', background: 'rgba(16,185,129,0.08)', color: appTheme.text, textAlign: 'left', cursor: 'pointer' }}>
-                  <div style={{ fontSize: 11.5, color: appTheme.accent, fontWeight: 700 }}>{h.chatName || h.chatId} · {h.author} · {formatTime(h.atMs)}</div>
-                  <div style={{ fontSize: 12.5, marginTop: 2 }}>{h.text}</div>
-                </button>
-              ))}
+              <div style={{ color: '#34d399', fontSize: 11, fontWeight: 700, marginTop: 4, padding: '0 4px' }}>СООБЩЕНИЯ (SQLite FTS5)</div>
+              {ftsHits.map((h, fIdx) => {
+                const flatIdx = chatHits.length + userHits.length + fIdx;
+                const isSelected = flatIdx === safeIdx;
+                return (
+                  <button
+                    key={`${h.chatId}_${h.id}`}
+                    type="button"
+                    onMouseEnter={() => setActiveIdx(flatIdx)}
+                    onClick={() => { navigateToMessage(h.chatId, h.id); onClose(); }}
+                    style={{
+                      padding: '8px 10px', borderRadius: 10, border: 'none',
+                      background: isSelected ? 'rgba(16,185,129,0.22)' : 'rgba(16,185,129,0.08)',
+                      color: appTheme.text, textAlign: 'left', cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ fontSize: 11.5, color: appTheme.accent, fontWeight: 700 }}>{h.chatName || h.chatId} · {h.author} · {formatTime(h.atMs)}</div>
+                    <div style={{ fontSize: 12.5, marginTop: 2 }}>{h.text}</div>
+                  </button>
+                );
+              })}
             </>
           )}
         </div>

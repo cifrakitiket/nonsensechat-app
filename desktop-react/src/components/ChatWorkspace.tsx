@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { onValue, push, ref, remove, set, update } from 'firebase/database';
+import { limitToLast, onValue, push, query, ref, remove, set, update } from 'firebase/database';
 import {
   ArrowDown,
   ArrowLeft,
@@ -108,6 +108,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setChatSoundTone,
     saveChatScroll,
     getChatScroll,
+    isOnlineConnected,
+    unreadMentionsMap,
+    clearChatMentions,
     showToast,
     showDialog,
   } = useApp();
@@ -120,9 +123,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const displayName = isSaved ? 'Избранное' : isAiHub ? '🤖 ИИ Хаб' : partner?.nick || chat?.name || 'Чат';
 
   const [messages, setMessages] = useState<MessageItem[]>([]);
+  const [optimisticMsgs, setOptimisticMsgs] = useState<MessageItem[]>([]);
+  const [msgLimit, setMsgLimit] = useState<number>(100);
+  const [hasMoreOlder, setHasMoreOlder] = useState<boolean>(false);
+  const [savedFilter, setSavedFilter] = useState<string>('all');
+  const [viewOnceNext, setViewOnceNext] = useState<boolean>(false);
+  const [viewOnceModalMsg, setViewOnceModalMsg] = useState<MessageItem | null>(null);
+  const [seenMentionIds, setSeenMentionIds] = useState<Record<string, boolean>>({});
+  const roomCacheTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [text, setText] = useState('');
   const [partnerTyping, setPartnerTyping] = useState<'typing' | 'recording' | null>(null);
-  const [replyTo, setReplyTo] = useState<{ id: string; author: string; text: string; quote?: string } | null>(null);
+  const [replyTo, setReplyTo] = useState<{ id: string; author: string; text: string; quote?: string; uid?: string } | null>(null);
   const [editingMsg, setEditingMsg] = useState<{ id: string; text: string } | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -213,6 +224,26 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   latestComposerRef.current = text;
 
   useEffect(() => {
+    setMsgLimit(100);
+    setHasMoreOlder(false);
+    setOptimisticMsgs([]);
+    setSavedFilter('all');
+    setViewOnceNext(false);
+    setViewOnceModalMsg(null);
+    setSeenMentionIds({});
+    if (!chatId) return;
+    try {
+      const rawCached = localStorage.getItem(`nc_desk_room_v32_${chatId}`);
+      if (rawCached) {
+        const parsed = JSON.parse(rawCached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setMessages((prev) => (prev.length > 0 ? prev : parsed));
+        }
+      }
+    } catch {}
+  }, [chatId]);
+
+  useEffect(() => {
     if (!chatId) return;
     const prevSavedChatId = chatId;
     setReplyTo(null);
@@ -230,16 +261,44 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setText(initialDraft);
     inputRef.current?.focus();
 
-    const unsubMsgs = onValue(ref(rtdb, `messages/${chatId}`), (snap) => {
+    const unsubMsgs = onValue(query(ref(rtdb, `messages/${chatId}`), limitToLast(msgLimit)), (snap) => {
       const val = snap.val() || {};
       const list: MessageItem[] = Object.keys(val)
         .filter((k) => val[k] && typeof val[k] === 'object')
         .map((k) => ({ ...val[k], id: k, _atMs: Number(val[k].at || val[k].timestamp || val[k].createdAt || 0) }))
         .sort((a, b) => (a._atMs! - b._atMs!) || a.id.localeCompare(b.id));
       setMessages(list);
+      setHasMoreOlder(list.length >= msgLimit);
+      setOptimisticMsgs((prev) => (prev.length === 0 ? prev : prev.filter((o) => !val[o.id])));
       onMessagesChange(list);
       desktopBridge.cacheMessages(chatId, list);
       if (me?.uid) update(ref(rtdb, `chats/${chatId}/lastReadAt`), { [me.uid]: Date.now() }).catch(() => {});
+
+      if (roomCacheTimerRef.current) clearTimeout(roomCacheTimerRef.current);
+      roomCacheTimerRef.current = setTimeout(() => {
+        try {
+          const light = list.slice(-35).map((m) => ({
+            id: m.id,
+            uid: m.uid,
+            author: m.author || '',
+            at: m.at || m._atMs || 0,
+            _atMs: m._atMs || 0,
+            type: m.type || 'text',
+            text: typeof m.text === 'string' ? m.text.slice(0, 1200) : '',
+            replyTo: m.replyTo || undefined,
+            reactions: m.reactions || undefined,
+            edited: !!m.edited,
+            views: m.views || undefined,
+            viewOnce: !!m.viewOnce,
+            destroyed: !!m.destroyed,
+            duration: m.duration || 0,
+            fileName: m.fileName || '',
+            fileSize: m.fileSize || 0,
+            photoUrl: typeof m.photoUrl === 'string' && m.photoUrl.length < 24000 ? m.photoUrl : '',
+          }));
+          localStorage.setItem(`nc_desk_room_v32_${chatId}`, JSON.stringify(light));
+        } catch {}
+      }, 900);
     });
 
     const unsubTyping = onValue(ref(rtdb, `typing/${chatId}`), (snap) => {
@@ -272,11 +331,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         cancelAnimationFrame(scrollRafRef.current);
         scrollRafRef.current = 0;
       }
+      if (roomCacheTimerRef.current) {
+        clearTimeout(roomCacheTimerRef.current);
+        roomCacheTimerRef.current = null;
+      }
       unsubMsgs();
       unsubTyping();
       unsubSched();
     };
-  }, [chatId, me?.uid]);
+  }, [chatId, me?.uid, msgLimit]);
 
   useEffect(() => {
     if (!chatId || scheduledMsgs.length === 0) return;
@@ -424,19 +487,79 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     return [];
   }, [chat?.pinnedMsgs, chat?.pinnedMsg]);
 
+  const mergedMessages = useMemo(() => {
+    if (optimisticMsgs.length === 0) return messages;
+    const known = new Set(messages.map((m) => m.id));
+    const extras = optimisticMsgs.filter((o) => !known.has(o.id));
+    return extras.length > 0 ? [...messages, ...extras] : messages;
+  }, [messages, optimisticMsgs]);
+
+  const maxOtherReadAt = useMemo(() => {
+    if (isSaved) return Number.MAX_SAFE_INTEGER;
+    const map = chat?.lastReadAt && typeof chat.lastReadAt === 'object' ? chat.lastReadAt : {};
+    let maxTs = 0;
+    Object.keys(map).forEach((u) => {
+      if (u !== me?.uid) {
+        const v = Number(map[u]) || 0;
+        if (v > maxTs) maxTs = v;
+      }
+    });
+    return maxTs;
+  }, [chat?.lastReadAt, me?.uid, isSaved]);
+
   const visibleMessages = useMemo(() => {
     const autoDelMs = Number(chat?.autoDeleteMs) || 0;
     const now = Date.now();
-    return messages.filter((m) => {
+    return mergedMessages.filter((m) => {
       if (me?.uid && m.hiddenFor?.[me.uid]) return false;
       if (autoDelMs > 0 && m._atMs && now - m._atMs > autoDelMs) return false;
       if (chat?.topicsEnabled && activeTopicId !== 'all' && m.topicId !== activeTopicId) return false;
+      if (isSaved && savedFilter !== 'all') {
+        if (savedFilter === 'media') {
+          return !!(m.photoUrl || m.coverUrl || m.videoUrl || m.type === 'gif' || m.type === 'video_note' || m.type === 'photo');
+        }
+        if (savedFilter === 'files') return !!(m.type === 'file' || m.fileUrl);
+        if (savedFilter === 'links') return /https?:\/\/[^\s]+/i.test(String(m.text || ''));
+        if (savedFilter === 'voice') return !!(m.type === 'voice' || m.type === 'music' || m.audioUrl || m.voiceUrl);
+        if (!decodeMsgText(m.text).toLowerCase().includes(savedFilter.toLowerCase())) return false;
+      }
       if (searchOpen && searchQuery.trim()) {
         if (!decodeMsgText(m.text).toLowerCase().includes(searchQuery.trim().toLowerCase())) return false;
       }
       return true;
     });
-  }, [messages, me?.uid, chat?.autoDeleteMs, chat?.topicsEnabled, activeTopicId, searchOpen, searchQuery]);
+  }, [mergedMessages, me?.uid, chat?.autoDeleteMs, chat?.topicsEnabled, activeTopicId, isSaved, savedFilter, searchOpen, searchQuery]);
+
+  const pendingMentionTargets = useMemo(() => {
+    if (!me?.uid || !chatId || isSaved || isAiHub) return [];
+    const hasBadge = (unreadMentionsMap[chatId] || 0) > 0;
+    const myNickLower = (me.nickLower || me.nick || '').toLowerCase();
+    const myLastRead = Number(chat?.lastReadAt?.[me.uid]) || 0;
+    return messages
+      .slice(-80)
+      .filter((m) => {
+        if (!m?.id || m.uid === me.uid || seenMentionIds[m.id]) return false;
+        if (!hasBadge && myLastRead > 0 && (m._atMs || 0) <= myLastRead) return false;
+        const txt = String(m.text || '').toLowerCase();
+        const isMention = !!myNickLower && txt.includes(`@${myNickLower}`);
+        const isReplyToMe =
+          m.replyTo?.uid === me.uid ||
+          (!!myNickLower && String(m.replyTo?.author || '').toLowerCase() === myNickLower);
+        return isMention || isReplyToMe;
+      })
+      .map((m) => m.id);
+  }, [messages, me?.uid, me?.nick, me?.nickLower, chatId, isSaved, isAiHub, unreadMentionsMap, seenMentionIds, chat?.lastReadAt]);
+
+  const jumpToNextUnreadMention = () => {
+    if (pendingMentionTargets.length === 0) {
+      if (chatId) clearChatMentions(chatId);
+      return;
+    }
+    const targetId = pendingMentionTargets[0];
+    setSeenMentionIds((prev) => ({ ...prev, [targetId]: true }));
+    if (pendingMentionTargets.length <= 1 && chatId) clearChatMentions(chatId);
+    jumpToMessage(targetId);
+  };
 
   // Guaranteed scroll + highlight jump when opened from OS notification, toast overlay, or FTS5 search
   useEffect(() => {
@@ -445,6 +568,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     let resolvedId = desiredId;
     if (desiredId) {
       const targetMsg = messages.find((m) => m.id === desiredId);
+      if (!targetMsg && hasMoreOlder && msgLimit < 600) {
+        setMsgLimit((prev) => prev + 200);
+        return;
+      }
       if (targetMsg) {
         if (targetMsg.topicId && activeTopicId !== 'all' && targetMsg.topicId !== activeTopicId) {
           setActiveTopicId(targetMsg.topicId);
@@ -614,16 +741,71 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     return base;
   };
 
-  const pushChatMessage = async (payload: any, previewText: string, silent = false) => {
-    const msgRef = push(ref(rtdb, `messages/${chatId}`));
+  const extractMentionUids = (rawText?: string): string[] => {
+    if (!rawText) return [];
+    const matches = String(rawText).match(/@([a-zA-Zа-яА-ЯёЁ0-9_]+)/g);
+    if (!matches) return [];
+    const uids = new Set<string>();
+    matches.forEach((tok) => {
+      const handle = tok.slice(1).toLowerCase();
+      const hit = Object.values(usersMap).find(
+        (u) => u.uid !== me?.uid && ((u.nickLower || u.nick || '').toLowerCase() === handle || u.nick.toLowerCase() === handle)
+      );
+      if (hit) uids.add(hit.uid);
+    });
+    return Array.from(uids);
+  };
+
+  const consumeViewOnceMedia = (msg: MessageItem) => {
+    if (!msg?.id || !msg.viewOnce || !chatId || msg.uid === me?.uid) return;
+    update(ref(rtdb, `messages/${chatId}/${msg.id}`), {
+      destroyed: true,
+      photoUrl: null,
+      audioUrl: null,
+      voiceUrl: null,
+      videoUrl: null,
+    }).catch(() => {});
+  };
+
+  const pushChatMessage = async (payload: any, previewText: string, silent = false, existingKey?: string) => {
     const now = Date.now();
     const enriched = me?.uid
       ? { ...payload, views: { ...(payload.views || {}), [me.uid]: now } }
       : payload;
-    await set(msgRef, enriched);
-    await update(ref(rtdb, `chats/${chatId}`), {
-      lastMsg: previewText, lastMsgAt: now, lastMsgId: msgRef.key || '', lastMsgUid: me?.uid || '', lastMsgSilent: silent,
-    });
+    const msgRef = existingKey
+      ? ref(rtdb, `messages/${chatId}/${existingKey}`)
+      : push(ref(rtdb, `messages/${chatId}`));
+    const msgKey = existingKey || msgRef.key || `opt_${now}`;
+    const mentionUids = extractMentionUids(enriched.text);
+
+    setOptimisticMsgs((prev) => [
+      ...prev.filter((o) => o.id !== msgKey),
+      {
+        ...enriched,
+        id: msgKey,
+        _atMs: now,
+        _sendStatus: 'sending',
+        _retryPayload: enriched,
+        _retryPreview: previewText,
+      },
+    ]);
+
+    try {
+      await set(msgRef, enriched);
+      await update(ref(rtdb, `chats/${chatId}`), {
+        lastMsg: previewText,
+        lastMsgAt: now,
+        lastMsgId: msgKey,
+        lastMsgUid: me?.uid || '',
+        lastMsgSilent: silent,
+        lastMsgMentionUids: mentionUids.length > 0 ? mentionUids : null,
+        lastMsgReplyToUid: enriched.replyTo?.uid || null,
+      });
+    } catch {
+      setOptimisticMsgs((prev) =>
+        prev.map((o) => (o.id === msgKey ? { ...o, _sendStatus: 'error' } : o))
+      );
+    }
   };
 
   const sendTextOrSaveEdit = async (silent = false, effectEmoji = '') => {
@@ -752,7 +934,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         voiceStreamRef.current = null;
         if (chunks.length > 0 && me && chatId) {
           const dataUrl = await fileToDataUrl(new Blob(chunks, { type: 'audio/webm' }));
-          await pushChatMessage({ ...buildBasePayload(), type: 'voice', audioUrl: dataUrl, voiceUrl: dataUrl, duration: dur, text: '' }, `🎤 Голосовое (${formatDuration(dur)})`);
+          const isOnce = viewOnceNext;
+          if (isOnce) setViewOnceNext(false);
+          const voicePayload: any = { ...buildBasePayload(), type: 'voice', audioUrl: dataUrl, voiceUrl: dataUrl, duration: dur, text: '' };
+          if (isOnce) voicePayload.viewOnce = true;
+          await pushChatMessage(voicePayload, isOnce ? '1️⃣ Одноразовое ГС' : `🎤 Голосовое (${formatDuration(dur)})`);
         }
       };
       voiceRecorderRef.current = mr;
@@ -891,6 +1077,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     onPauseGlobalAudio: () => {
       if (globalAudioPlaying) toggleGlobalAudioPause();
     },
+    onRetryOptimistic: (m) => {
+      if (m._retryPayload) {
+        pushChatMessage(m._retryPayload, m._retryPreview || 'Сообщение', !!m.silent, m.id);
+      }
+    },
+    onOpenViewOncePhoto: (m) => {
+      if (m.photoUrl) setViewOnceModalMsg(m);
+    },
+    onConsumeViewOnce: (m) => consumeViewOnceMedia(m),
   };
 
   const insertComposerString = (snippet: string, wrapSpace = false) => {
@@ -966,8 +1161,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </span>
             {partner && <SpecialBadges user={partner} />}
           </div>
-          <div style={{ color: partnerTyping ? appTheme.accent : appTheme.textSub, fontSize: 12, marginTop: 1 }}>
-            {partnerTyping === 'recording'
+          <div style={{ color: !isOnlineConnected ? '#fbbf24' : partnerTyping ? appTheme.accent : appTheme.textSub, fontSize: 12, marginTop: 1 }}>
+            {!isOnlineConnected
+              ? '⏳ ожидание сети...'
+              : partnerTyping === 'recording'
               ? 'записывает голосовое...'
               : partnerTyping === 'typing'
               ? 'печатает...'
@@ -1072,6 +1269,39 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
+      {/* Saved Messages 2.0 Auto-Categorized Filter Strip */}
+      {isSaved && (
+        <div style={{ padding: '6px 14px', borderBottom: `1px solid ${appTheme.border}`, display: 'flex', gap: 6, overflowX: 'auto', background: appTheme.glass }}>
+          {[
+            { key: 'all', label: '🔖 Все' },
+            { key: 'media', label: '🖼️ Медиа' },
+            { key: 'files', label: '📄 Файлы' },
+            { key: 'links', label: '🔗 Ссылки' },
+            { key: 'voice', label: '🎤 Голос' },
+            { key: '#важное', label: '#важное' },
+          ].map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setSavedFilter(tab.key)}
+              style={{
+                padding: '3px 10px',
+                borderRadius: 999,
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: 11.5,
+                fontWeight: 600,
+                background: savedFilter === tab.key ? appTheme.accent : 'rgba(255,255,255,0.06)',
+                color: savedFilter === tab.key ? '#0e1621' : appTheme.text,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Forum Topics */}
       {chat.topicsEnabled && (
         <div style={{ padding: '6px 14px', borderBottom: `1px solid ${appTheme.border}`, display: 'flex', gap: 6, overflowX: 'auto', background: appTheme.glass }}>
@@ -1154,11 +1384,66 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         transcriptsMap={transcriptsMap}
         globalAudioTrackId={globalAudioTrack?.id}
         globalAudioPlaying={globalAudioPlaying}
+        maxOtherReadAt={maxOtherReadAt}
+        hasMoreOlder={hasMoreOlder}
+        onLoadOlder={() => setMsgLimit((prev) => prev + 100)}
         feedRef={feedRef}
         feedBottomRef={feedBottomRef}
         onScroll={captureFeedAnchor}
         actionsRef={feedActionsRef}
       />
+
+      {/* Floating @ Unread Mention / Reply Jump FAB */}
+      {pendingMentionTargets.length > 0 && (
+        <button
+          type="button"
+          onClick={jumpToNextUnreadMention}
+          title="Перейти к упоминанию / ответу (@)"
+          style={{
+            position: 'absolute',
+            right: 22,
+            bottom: showScrollDownBtn ? 120 : 72,
+            width: 40,
+            height: 40,
+            borderRadius: '50%',
+            border: 'none',
+            background: appTheme.accent,
+            color: '#0e1621',
+            fontWeight: 900,
+            fontSize: 17,
+            boxShadow: '0 6px 20px rgba(0,0,0,0.45)',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 36,
+          }}
+        >
+          @
+          {pendingMentionTargets.length > 1 && (
+            <span
+              style={{
+                position: 'absolute',
+                top: -5,
+                right: -4,
+                minWidth: 18,
+                height: 18,
+                padding: '0 5px',
+                borderRadius: 999,
+                background: '#ef4444',
+                color: '#fff',
+                fontSize: 10,
+                fontWeight: 800,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {pendingMentionTargets.length}
+            </span>
+          )}
+        </button>
+      )}
 
       {/* Floating Telegram Desktop "Jump to Bottom" Button */}
       {showScrollDownBtn && (
@@ -1385,13 +1670,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               if (!e.shiftKey && code === 'KeyI') { e.preventDefault(); applyEditorFormat('italic'); return; }
               if (!e.shiftKey && code === 'KeyU') { e.preventDefault(); applyEditorFormat('underline'); return; }
               if (!e.shiftKey && code === 'KeyK') {
-                e.preventDefault();
                 const ta = e.currentTarget;
                 const s = ta.selectionStart ?? 0;
                 const end = ta.selectionEnd ?? 0;
-                setSelectionRange({ start: s, end });
-                setSelectionPopup({ open: true, anchorX: computeSelectionAnchorX(ta, s, end), linkMode: true });
-                return;
+                if (end > s) {
+                  e.preventDefault();
+                  setSelectionRange({ start: s, end });
+                  setSelectionPopup({ open: true, anchorX: computeSelectionAnchorX(ta, s, end), linkMode: true });
+                  return;
+                }
               }
               if (e.shiftKey && code === 'KeyX') { e.preventDefault(); applyEditorFormat('strike'); return; }
               if (e.shiftKey && code === 'KeyP') { e.preventDefault(); applyEditorFormat('spoiler'); return; }
@@ -1479,6 +1766,28 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </div>
         ) : (
           <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            <button
+              type="button"
+              onClick={() => {
+                setViewOnceNext((v) => {
+                  const next = !v;
+                  if (next) showToast('Одноразовый режим 1×', 'Следующее фото, ГС или кружок исчезнет после просмотра', 'info');
+                  return next;
+                });
+              }}
+              className="tg-icon-btn"
+              title="Одноразовое медиа (1×)"
+              style={{
+                color: viewOnceNext ? '#0e1621' : appTheme.textSub,
+                background: viewOnceNext ? appTheme.accent : 'transparent',
+                fontSize: 11.5,
+                fontWeight: 800,
+                width: 28,
+                height: 28,
+              }}
+            >
+              1×
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1687,7 +1996,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       >
         {msgCtxMenu && (
           <>
-            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setReplyTo({ id: msgCtxMenu.msg.id, author: msgCtxMenu.msg.author || 'Пользователь', text: decodeMsgText(msgCtxMenu.msg.text) || 'Медиа' }); setMsgCtxMenu(null); }}>
+            <button type="button" className="tg-ctx-row" style={{ color: appTheme.text }} onClick={() => { setReplyTo({ id: msgCtxMenu.msg.id, author: msgCtxMenu.msg.author || 'Пользователь', text: decodeMsgText(msgCtxMenu.msg.text) || 'Медиа', uid: msgCtxMenu.msg.uid }); setMsgCtxMenu(null); }}>
               <CornerUpRight size={15} /> Ответить
             </button>
             {!!decodeMsgText(msgCtxMenu.msg.text) && (
@@ -1862,8 +2171,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         onSendLocation={async (title, lat, lng) => pushChatMessage({ ...buildBasePayload(), type: 'location', locTitle: title, lat, lng, text: `📍 ${title}` }, `📍 ${title}`)}
         onSendPirozhki={async (amount, note) => pushChatMessage({ ...buildBasePayload(), type: 'pirozhki_gift', amount, note, text: `🥧 Подарено ${amount} пирожков!${note ? `\n${note}` : ''}` }, `🥧 Подарок ${amount}`)}
         onSendContact={async (u) => pushChatMessage({ ...buildBasePayload(), type: 'text', text: `👤 Контакт: @${u.nick}` }, `👤 ${u.nick}`)}
-        onSendVideoNote={async (coverUrl, videoUrl, dur) =>
-          pushChatMessage(
+        onSendVideoNote={async (coverUrl, videoUrl, dur) => {
+          const isOnce = viewOnceNext;
+          if (isOnce) setViewOnceNext(false);
+          await pushChatMessage(
             {
               ...buildBasePayload(),
               type: 'video_note',
@@ -1871,10 +2182,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               coverUrl,
               duration: dur,
               text: '',
+              ...(isOnce ? { viewOnce: true } : {}),
             },
-            `📹 Видеосообщение (${formatDuration(dur)})`
-          )
-        }
+            isOnce ? '1️⃣ Одноразовый кружок' : `📹 Видеосообщение (${formatDuration(dur)})`
+          );
+        }}
       />
 
       <PhotoEditorModal
@@ -1883,25 +2195,60 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         onClose={() => setPhotoEditorUrl('')}
         onSend={async (meta: PhotoSendMeta) => {
           setPhotoEditorUrl('');
+          const isOnce = viewOnceNext;
+          if (isOnce) setViewOnceNext(false);
           const opt = await desktopBridge.optimizeImageMeta(meta.dataUrl, 'photo');
           await pushChatMessage(
             {
               ...buildBasePayload(),
               type: 'photo',
               photoUrl: opt.dataUrl || meta.dataUrl,
-              photoThumb: opt.thumbDataUrl || meta.thumbDataUrl || '',
+              photoThumb: isOnce ? '' : opt.thumbDataUrl || meta.thumbDataUrl || '',
               photoWidth: opt.width || meta.width || 0,
               photoHeight: opt.height || meta.height || 0,
               caption: meta.caption,
               text: meta.caption,
               photoSpoiler: meta.spoiler,
               captionAbove: meta.captionAbove,
-              selfDestructSec: meta.selfDestructSec || 0,
+              selfDestructSec: isOnce ? 0 : meta.selfDestructSec || 0,
+              ...(isOnce ? { viewOnce: true } : {}),
             },
-            meta.caption ? `📷 ${meta.caption}` : '📷 Фото'
+            isOnce ? '1️⃣ Одноразовое фото' : meta.caption ? `📷 ${meta.caption}` : '📷 Фото'
           );
         }}
       />
+
+      {viewOnceModalMsg && (
+        <div
+          onClick={() => {
+            consumeViewOnceMedia(viewOnceModalMsg);
+            setViewOnceModalMsg(null);
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.88)',
+            zIndex: 1950,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 14,
+            cursor: 'pointer',
+          }}
+        >
+          <div style={{ padding: '5px 14px', borderRadius: 999, background: 'rgba(255,255,255,0.1)', color: appTheme.accent, fontSize: 12.5, fontWeight: 700 }}>
+            1️⃣ Одноразовое фото · закроется и исчезнет по клику
+          </div>
+          {viewOnceModalMsg.photoUrl && (
+            <img
+              src={viewOnceModalMsg.photoUrl}
+              alt=""
+              style={{ maxWidth: '88vw', maxHeight: '78vh', borderRadius: 12, objectFit: 'contain', userSelect: 'none' }}
+            />
+          )}
+        </div>
+      )}
 
       <StickerPackPreviewModal
         visible={!!previewStickerUrl || !!previewEmojiPackId}

@@ -111,7 +111,7 @@ export interface MessageItem {
   pollCorrectIdx?: number;
   checklistTitle?: string;
   checklistItems?: Array<{ id: string; text: string; doneBy?: Record<string, string> }>;
-  replyTo?: { id: string; author: string; text: string; quote?: string };
+  replyTo?: { id: string; author: string; text: string; quote?: string; uid?: string };
   forwardedFrom?: { author: string; hideAuthor?: boolean };
   reactions?: Record<string, Record<string, boolean>>;
   hiddenFor?: Record<string, boolean>;
@@ -125,6 +125,11 @@ export interface MessageItem {
   unlockedBy?: Record<string, boolean>;
   authorSignature?: string;
   selfDestructSec?: number;
+  viewOnce?: boolean;
+  destroyed?: boolean;
+  _sendStatus?: 'sending' | 'error';
+  _retryPayload?: any;
+  _retryPreview?: string;
   photoSpoiler?: boolean;
   captionAbove?: boolean;
   topicId?: string;

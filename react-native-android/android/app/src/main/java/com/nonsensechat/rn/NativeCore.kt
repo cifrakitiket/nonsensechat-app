@@ -19,6 +19,8 @@ object NativeCore {
 
     external fun nativeDecodeDataUrlToFile(dataUrl: String, outPath: String): Boolean
     external fun nativeFastSearchMatch(haystack: String, needle: String): Boolean
+    external fun nativeFuzzyScore(haystack: String, needle: String): Int
+    external fun nativeSanitizePreview(raw: String, maxChars: Int): String
     external fun nativeWaveformBars(seed: String, count: Int): IntArray
 
     fun fastSearchMatch(haystack: String, needle: String): Boolean {
@@ -33,6 +35,39 @@ object NativeCore {
         } else {
             haystack.lowercase().contains(needle.lowercase())
         }
+    }
+
+    fun fuzzyScore(haystack: String, needle: String): Int {
+        if (needle.isBlank()) return 1
+        if (haystack.isEmpty()) return 0
+        if (libLoaded) {
+            try {
+                return nativeFuzzyScore(haystack, needle)
+            } catch (_: Throwable) {}
+        }
+        val h = haystack.lowercase()
+        val n = needle.trim().lowercase()
+        if (h == n) return 1000
+        if (h.startsWith(n)) return 850
+        val idx = h.indexOf(n)
+        return if (idx >= 0) (540 - idx.coerceAtMost(80)) else 0
+    }
+
+    fun sanitizePreview(raw: String, maxChars: Int = 140): String {
+        if (raw.isEmpty()) return ""
+        val cap = maxChars.coerceIn(16, 512)
+        if (libLoaded) {
+            try {
+                return nativeSanitizePreview(raw, cap)
+            } catch (_: Throwable) {}
+        }
+        val cleaned = raw
+            .replace(Regex("<[^>]+>"), "")
+            .replace(Regex("\\[ce:[^\\]]+\\]"), "✨")
+            .replace(Regex("[*~|`]+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return if (cleaned.length > cap) cleaned.take(cap) + "…" else cleaned
     }
 
     fun waveformBars(seed: String, count: Int): IntArray {

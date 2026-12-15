@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCheck, Download, Eye, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { AlertCircle, Check, CheckCheck, Clock, Download, Eye, EyeOff, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { LiquidTheme } from '@/theme/liquidGlass';
 import { MessageItem, UserProfile } from '@/types';
 import {
@@ -36,6 +36,9 @@ export interface ChatFeedActions {
   onOpenComments: (msg: MessageItem) => void;
   onOpenViewers: (msg: MessageItem) => void;
   onPauseGlobalAudio?: () => void;
+  onRetryOptimistic?: (msg: MessageItem) => void;
+  onOpenViewOncePhoto?: (msg: MessageItem) => void;
+  onConsumeViewOnce?: (msg: MessageItem) => void;
 }
 
 function formatViewsCount(n: number): string {
@@ -412,6 +415,9 @@ interface MessageRowProps {
   showDate: boolean;
   dateBadgeText: string;
   isMe: boolean;
+  groupFirst: boolean;
+  groupLast: boolean;
+  isReadByPeer: boolean;
   chatType: string;
   meUid?: string;
   meAvatar?: string;
@@ -438,6 +444,9 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
   showDate,
   dateBadgeText,
   isMe,
+  groupFirst,
+  groupLast,
+  isReadByPeer,
   chatType,
   meUid,
   meAvatar,
@@ -498,7 +507,7 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
           justifyContent: isMe ? 'flex-end' : 'flex-start',
           alignItems: 'flex-end',
           gap: 8,
-          padding: '2px 4px',
+          padding: groupLast ? '1px 4px 5px' : '1px 4px',
           background: selected ? 'rgba(106,179,243,0.14)' : 'transparent',
           borderRadius: 8,
         }}
@@ -506,13 +515,17 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
         {selectionMode && <input type="checkbox" checked={selected} readOnly style={{ alignSelf: 'center' }} />}
 
         {!isMe && chatType !== 'dm' && (
-          <FramedAvatar
-            uri={authorProfile?.avatar}
-            name={msg.author || '?'}
-            size={32}
-            frameId={authorProfile?.steamFrame}
-            onClick={() => authorProfile && actionsRef.current.onOpenUserProfile(authorProfile)}
-          />
+          groupLast ? (
+            <FramedAvatar
+              uri={authorProfile?.avatar}
+              name={msg.author || '?'}
+              size={32}
+              frameId={authorProfile?.steamFrame}
+              onClick={() => authorProfile && actionsRef.current.onOpenUserProfile(authorProfile)}
+            />
+          ) : (
+            <div style={{ width: 32, height: 1, flexShrink: 0 }} />
+          )
         )}
 
         {msg.type === 'sticker' && msg.stickerUrl ? (
@@ -555,7 +568,9 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
               maxWidth: 520,
               minWidth: 90,
               padding: '7px 11px 6px',
-              borderRadius: isMe ? '12px 12px 4px 12px' : '12px 12px 12px 4px',
+              borderRadius: isMe
+                ? `13px ${groupFirst ? 13 : 5}px ${groupLast ? 4 : 5}px 13px`
+                : `${groupFirst ? 13 : 5}px 13px 13px ${groupLast ? 4 : 5}px`,
               background: isMe ? appTheme.bubbleOut : appTheme.bubbleIn,
               boxShadow: isCtxActive
                 ? `0 0 0 1.5px ${appTheme.accent}, 0 8px 26px rgba(0,0,0,0.38)`
@@ -563,7 +578,7 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
               transition: 'box-shadow 0.14s ease',
             }}
           >
-            {(!isMe || msg.isAi) && (chatType === 'group' || msg.isAi) && (
+            {groupFirst && (!isMe || msg.isAi) && (chatType === 'group' || msg.isAi) && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 3 }}>
                 <span
                   onClick={() => authorProfile && actionsRef.current.onOpenUserProfile(authorProfile)}
@@ -627,7 +642,28 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
                   />
                 )}
 
-                {(msg.type === 'photo' || msg.type === 'image' || msg.type === 'gif') && msg.photoUrl && (
+                {msg.destroyed ? (
+                  <div style={{ padding: '6px 10px', borderRadius: 8, background: 'rgba(255,255,255,0.05)', color: msg.viewOnce ? appTheme.accent : '#fb923c', fontSize: 12.5, fontWeight: 600 }}>
+                    {msg.viewOnce ? '1️⃣ Одноразовое сообщение просмотрено' : '🔥 Сгорающее фото исчезло'}
+                  </div>
+                ) : (msg.type === 'photo' || msg.type === 'image' || msg.type === 'gif') && msg.photoUrl && (
+                  msg.viewOnce ? (
+                    <button
+                      type="button"
+                      onClick={() => actionsRef.current.onOpenViewOncePhoto?.(msg)}
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: 9, padding: '8px 12px', borderRadius: 10,
+                        border: `1px dashed ${appTheme.accent}`, background: 'rgba(255,255,255,0.05)',
+                        color: appTheme.text, cursor: 'pointer', marginBottom: 4, textAlign: 'left',
+                      }}
+                    >
+                      <EyeOff size={18} color={appTheme.accent} />
+                      <div>
+                        <div style={{ fontSize: 12.5, fontWeight: 700 }}>1️⃣ Одноразовое фото</div>
+                        <div style={{ fontSize: 11, color: appTheme.textSub }}>Исчезнет сразу после закрытия</div>
+                      </div>
+                    </button>
+                  ) : (
                   <div
                     style={{
                       position: 'relative',
@@ -663,6 +699,7 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
                       </span>
                     )}
                   </div>
+                  )
                 )}
 
                 {msg.type === 'file' && msg.fileUrl && (
@@ -693,10 +730,23 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
                       </button>
                       <div>
                         <div style={{ color: appTheme.text, fontSize: 13, fontWeight: 600 }}>
-                          {msg.type === 'music' ? msg.musicTitle : 'Голосовое сообщение'}
+                          {msg.type === 'music'
+                            ? msg.musicTitle
+                            : msg.viewOnce
+                            ? '1️⃣ Одноразовое голосовое'
+                            : 'Голосовое сообщение'}
                         </div>
                         <div style={{ color: appTheme.textSub, fontSize: 11.5 }}>{formatDuration(msg.duration || 3)}</div>
                       </div>
+                      {msg.viewOnce && !isMe && !msg.destroyed && (
+                        <button
+                          type="button"
+                          onClick={() => actionsRef.current.onConsumeViewOnce?.(msg)}
+                          style={{ background: 'rgba(251,146,60,0.16)', border: 'none', color: '#fb923c', borderRadius: 6, padding: '2px 7px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          Скрыть
+                        </button>
+                      )}
                       {msg.type === 'voice' && (
                         <button
                           type="button"
@@ -877,7 +927,31 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(({
                 )}
                 {msg.edited && <span>ред.</span>}
                 <span>{formatTime(msg._atMs)}</span>
-                {isMe && <CheckCheck size={13} color={appTheme.accent} />}
+                {isMe && (
+                  msg._sendStatus === 'error' ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        actionsRef.current.onRetryOptimistic?.(msg);
+                      }}
+                      title="Ошибка отправки — нажмите, чтобы повторить"
+                      style={{
+                        display: 'inline-flex', alignItems: 'center', gap: 3, border: 'none',
+                        background: 'transparent', color: '#f87171', fontSize: 11, fontWeight: 700,
+                        cursor: 'pointer', padding: 0,
+                      }}
+                    >
+                      <AlertCircle size={12} /> Повторить
+                    </button>
+                  ) : msg._sendStatus === 'sending' ? (
+                    <Clock size={12} color="rgba(255,255,255,0.55)" />
+                  ) : isReadByPeer ? (
+                    <CheckCheck size={13} color={appTheme.accent} />
+                  ) : (
+                    <Check size={13} color="rgba(255,255,255,0.58)" />
+                  )
+                )}
               </div>
             </div>
           </div>
@@ -907,6 +981,9 @@ export interface ChatMessagesFeedProps {
   transcriptsMap: Record<string, string>;
   globalAudioTrackId?: string;
   globalAudioPlaying: boolean;
+  maxOtherReadAt?: number;
+  hasMoreOlder?: boolean;
+  onLoadOlder?: () => void;
   feedRef: React.RefObject<HTMLDivElement>;
   feedBottomRef: React.RefObject<HTMLDivElement>;
   onScroll: () => void;
@@ -933,12 +1010,28 @@ export const ChatMessagesFeed: React.FC<ChatMessagesFeedProps> = React.memo(({
   transcriptsMap,
   globalAudioTrackId,
   globalAudioPlaying,
+  maxOtherReadAt = Number.MAX_SAFE_INTEGER,
+  hasMoreOlder = false,
+  onLoadOlder,
   feedRef,
   feedBottomRef,
   onScroll,
   actionsRef,
 }) => {
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const canGroup = (m?: MessageItem) =>
+    !!m &&
+    !!m.uid &&
+    chatType !== 'channel' &&
+    !m.forwardedFrom &&
+    m.type !== 'system' &&
+    m.type !== 'call_log' &&
+    m.type !== 'sticker' &&
+    m.type !== 'video_note' &&
+    m.type !== 'round' &&
+    m.type !== 'circle' &&
+    m.type !== 'game';
 
   return (
     <div
@@ -950,16 +1043,56 @@ export const ChatMessagesFeed: React.FC<ChatMessagesFeedProps> = React.memo(({
         padding: '10px 18px',
         display: 'flex',
         flexDirection: 'column',
-        gap: 4,
+        gap: 1,
         position: 'relative',
       }}
     >
+      {hasMoreOlder && onLoadOlder && (
+        <div style={{ textAlign: 'center', margin: '4px 0 8px' }}>
+          <button
+            type="button"
+            onClick={onLoadOlder}
+            style={{
+              padding: '5px 14px',
+              borderRadius: 999,
+              border: `1px solid ${appTheme.border}`,
+              background: 'rgba(23,33,43,0.75)',
+              color: appTheme.accent,
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            ↑ Загрузить более ранние сообщения
+          </button>
+        </div>
+      )}
       {visibleMessages.map((msg, idx) => {
         const isMe = msg.uid === meUid && !msg.isAi;
         const prev = visibleMessages[idx - 1];
+        const next = visibleMessages[idx + 1];
         const curDay = formatDateBadge(msg._atMs || 0);
         const prevDay = prev ? formatDateBadge(prev._atMs || 0) : '';
+        const nextDay = next ? formatDateBadge(next._atMs || 0) : '';
         const showDate = Boolean(curDay && curDay !== prevDay);
+
+        const groupedPrev =
+          !showDate &&
+          canGroup(msg) &&
+          canGroup(prev) &&
+          prev!.uid === msg.uid &&
+          !!prev!.isAi === !!msg.isAi &&
+          Math.abs((msg._atMs || 0) - (prev!._atMs || 0)) < 180000;
+
+        const groupedNext =
+          curDay === nextDay &&
+          canGroup(msg) &&
+          canGroup(next) &&
+          next!.uid === msg.uid &&
+          !!next!.isAi === !!msg.isAi &&
+          Math.abs((next!._atMs || 0) - (msg._atMs || 0)) < 180000;
+
+        const isReadByPeer = maxOtherReadAt >= (msg._atMs || 0);
 
         return (
           <MessageRow
@@ -968,6 +1101,9 @@ export const ChatMessagesFeed: React.FC<ChatMessagesFeedProps> = React.memo(({
             showDate={showDate}
             dateBadgeText={curDay}
             isMe={isMe}
+            groupFirst={!groupedPrev}
+            groupLast={!groupedNext}
+            isReadByPeer={isReadByPeer}
             chatType={chatType}
             meUid={meUid}
             meAvatar={meAvatar}

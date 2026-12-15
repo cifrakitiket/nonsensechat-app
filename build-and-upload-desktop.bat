@@ -34,7 +34,7 @@ if not "%REACT_STATUS%"=="0" (
 )
 echo.
 
-echo [3/4] Packaging NSIS Setup & app.asar via electron-builder...
+echo [3/4] Packaging NSIS Setup + app.asar via electron-builder...
 pushd "%ROOT_DIR%\electron-desktop"
 call npm run dist
 set "ED_STATUS=%ERRORLEVEL%"

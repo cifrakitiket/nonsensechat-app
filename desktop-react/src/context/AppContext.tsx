@@ -103,6 +103,9 @@ export function normalizeUser(uid: string, raw: any): UserProfile {
 interface AppContextValue {
   authUser: User | null;
   loadingAuth: boolean;
+  isOnlineConnected: boolean;
+  unreadMentionsMap: Record<string, number>;
+  clearChatMentions: (chatId: string) => void;
   me: UserProfile | null;
   chats: ChatItem[];
   incomingRequests: FriendRequestItem[];
@@ -283,6 +286,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [toastState, setToastState] = useState<ToastState | null>(null);
   const [dialogState, setDialogState] = useState<DialogConfig | null>(null);
   const [unreadMap, setUnreadMap] = useState<Record<string, number>>({});
+  const [unreadMentionsMap, setUnreadMentionsMap] = useState<Record<string, number>>({});
+  const [isOnlineConnected, setIsOnlineConnected] = useState<boolean>(true);
+  const bootCacheTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Persisted Preferences
   const initialPrefs = useMemo(() => {
@@ -332,7 +338,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [updateState, setUpdateState] = useState<DesktopUpdateState>({
     status: 'idle',
-    currentVersion: '3.1.7',
+    currentVersion: '3.2.0',
     availableVersion: '',
     notes: '',
     publishedAt: '',
@@ -423,6 +429,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => { meRef.current = me; }, [me]);
   useEffect(() => { chatsRef.current = chats; }, [chats]);
   useEffect(() => { pinCodeRef.current = pinCode; }, [pinCode]);
+
+  // Live RTDB + OS connection monitor (.info/connected) with 1.8s startup grace
+  useEffect(() => {
+    let mounted = true;
+    let graceOver = false;
+    let rtdbOk = true;
+    const syncState = () => {
+      if (!mounted) return;
+      const browserOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+      if (rtdbOk && browserOnline) setIsOnlineConnected(true);
+      else if (graceOver || !browserOnline) setIsOnlineConnected(false);
+    };
+    const graceTimer = setTimeout(() => {
+      graceOver = true;
+      syncState();
+    }, 1800);
+    const unsub = onValue(ref(rtdb, '.info/connected'), (snap) => {
+      rtdbOk = snap.val() === true;
+      syncState();
+    });
+    window.addEventListener('online', syncState);
+    window.addEventListener('offline', syncState);
+    return () => {
+      mounted = false;
+      clearTimeout(graceTimer);
+      unsub();
+      window.removeEventListener('online', syncState);
+      window.removeEventListener('offline', syncState);
+    };
+  }, []);
 
   // Persist prefs locally (debounced so typing drafts / UI tweaks never block 60/120fps frames)
   const prefsPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -733,6 +769,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!authUser) return;
     const uid = authUser.uid;
+    const bootKey = `nc_desktop_boot_v32_${uid}`;
+
+    // Instant 0ms cold-start hydration from localStorage before RTDB responds
+    try {
+      const rawCache = localStorage.getItem(bootKey);
+      if (rawCache && !chatsInitializedRef.current) {
+        const parsed = JSON.parse(rawCache);
+        if (parsed?.me && !meRef.current) setMe(parsed.me);
+        if (parsed?.users && typeof parsed.users === 'object') {
+          setUsersMap((prev) => (Object.keys(prev).length > 0 ? prev : parsed.users));
+        }
+        if (Array.isArray(parsed?.chats) && parsed.chats.length > 0) {
+          setChats((prev) => (prev.length > 0 ? prev : parsed.chats));
+        }
+      }
+    } catch {}
 
     const unsubMe = onValue(ref(rtdb, `users/${uid}`), (snap) => {
       const val = snap.val();
@@ -781,6 +833,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!isInitial && hasNewMsg && raw.lastMsgUid !== uid) {
             if (cid !== activeChatIdRef.current) {
               newUnreads[cid] = (newUnreads[cid] || 0) + 1;
+              const myNickLower = (meRef.current?.nickLower || meRef.current?.nick || '').toLowerCase();
+              const mentionList = toArray<string>(raw.lastMsgMentionUids);
+              const mentionedMe =
+                mentionList.includes(uid) ||
+                raw.lastMsgReplyToUid === uid ||
+                (!!myNickLower && cleanBody.toLowerCase().includes(`@${myNickLower}`));
+              if (mentionedMe) {
+                setUnreadMentionsMap((prev) => ({ ...prev, [cid]: (prev[cid] || 0) + 1 }));
+              }
             }
             const otherUid = raw.type === 'dm' ? members.find((m) => m !== uid) : undefined;
             const partner = otherUid ? usersMapRef.current[otherUid] : undefined;
@@ -819,22 +880,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       chatsInitializedRef.current = true;
       desktopBridge.cacheChats(list);
 
+      const persistDesktopBootCache = (sortedChats: ChatItem[]) => {
+        if (bootCacheTimerRef.current) clearTimeout(bootCacheTimerRef.current);
+        bootCacheTimerRef.current = setTimeout(() => {
+          try {
+            const topChats = sortedChats.slice(0, 80).map((c) => ({
+              id: c.id,
+              type: c.type,
+              name: c.name || '',
+              avatar: typeof c.avatar === 'string' && c.avatar.length < 24000 ? c.avatar : '',
+              members: c.members,
+              lastMsg: String(c.lastMsg || '').slice(0, 180),
+              lastMsgAt: c.lastMsgAt || 0,
+              lastMsgUid: c.lastMsgUid || '',
+              unread: c.unread || 0,
+              topicsEnabled: !!c.topicsEnabled,
+            }));
+            const relevantUsers: Record<string, any> = {};
+            topChats.forEach((c) => {
+              (c.members || []).slice(0, 6).forEach((mUid) => {
+                const u = usersMapRef.current[mUid];
+                if (u && !relevantUsers[mUid]) {
+                  relevantUsers[mUid] = {
+                    ...u,
+                    avatar: u.avatar && u.avatar.length < 24000 ? u.avatar : '',
+                    ava: u.ava && u.ava.length < 24000 ? u.ava : '',
+                    avatarHistory: [],
+                  };
+                }
+              });
+            });
+            localStorage.setItem(
+              bootKey,
+              JSON.stringify({
+                me: meRef.current
+                  ? {
+                      ...meRef.current,
+                      avatar: meRef.current.avatar && meRef.current.avatar.length < 32000 ? meRef.current.avatar : '',
+                      ava: meRef.current.ava && meRef.current.ava.length < 32000 ? meRef.current.ava : '',
+                      avatarHistory: [],
+                    }
+                  : null,
+                chats: topChats,
+                users: relevantUsers,
+              })
+            );
+          } catch {}
+        }, 1200);
+      };
+
       if (Object.keys(newUnreads).length > 0) {
         setUnreadMap((prev) => {
           const merged = { ...prev };
           Object.keys(newUnreads).forEach((cid) => {
             merged[cid] = (merged[cid] || 0) + newUnreads[cid];
           });
-          setChats(
-            list.map((c) => ({ ...c, unread: merged[c.id] || 0 })).sort((a, b) => (b.lastMsgAt || 0) - (a.lastMsgAt || 0))
-          );
+          const sorted = list.map((c) => ({ ...c, unread: merged[c.id] || 0 })).sort((a, b) => (b.lastMsgAt || 0) - (a.lastMsgAt || 0));
+          setChats(sorted);
+          persistDesktopBootCache(sorted);
           return merged;
         });
       } else {
         setUnreadMap((prev) => {
-          setChats(
-            list.map((c) => ({ ...c, unread: prev[c.id] || 0 })).sort((a, b) => (b.lastMsgAt || 0) - (a.lastMsgAt || 0))
-          );
+          const sorted = list.map((c) => ({ ...c, unread: prev[c.id] || 0 })).sort((a, b) => (b.lastMsgAt || 0) - (a.lastMsgAt || 0));
+          setChats(sorted);
+          persistDesktopBootCache(sorted);
           return prev;
         });
       }
@@ -930,7 +1040,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (deviceSessionId) {
       set(ref(rtdb, `users/${me.uid}/sessions/${deviceSessionId}`), {
         id: deviceSessionId,
-        device: 'Windows PC · NonsenseChat Desktop v3.0',
+        device: 'Windows PC · NonsenseChat Desktop v3.2.0',
         lastActive: Date.now(),
       }).catch(() => {});
     }
@@ -1126,8 +1236,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const markAllChatsRead = () => {
     setUnreadMap({});
+    setUnreadMentionsMap({});
     setMarkedUnreadIds([]);
     setChats((prev) => prev.map((c) => (c.unread ? { ...c, unread: 0 } : c)));
+  };
+
+  const clearChatMentions = (chatId: string) => {
+    if (!chatId) return;
+    setUnreadMentionsMap((prev) => {
+      if (!prev[chatId]) return prev;
+      const next = { ...prev };
+      delete next[chatId];
+      return next;
+    });
   };
 
   const toggleBlockUser = async (targetUid: string) => {
@@ -1705,7 +1826,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   return (
     <AppContext.Provider
       value={{
-        authUser, loadingAuth, me, chats, incomingRequests, outgoingRequests, usersMap,
+        authUser, loadingAuth, isOnlineConnected, unreadMentionsMap, clearChatMentions,
+        me, chats, incomingRequests, outgoingRequests, usersMap,
         activeChatId, setActiveChatId, pendingJumpTarget, navigateToMessage, clearPendingJumpTarget,
         appThemeKey, appTheme, setAppTheme,
         toastState, dialogState, showToast, showDialog, dismissDialog,

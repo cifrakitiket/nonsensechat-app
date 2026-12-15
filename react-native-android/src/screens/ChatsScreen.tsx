@@ -48,6 +48,12 @@ function formatTime(ms?: number) {
 
 function stripHtml(text?: string) {
   if (!text) return '';
+  const nativeSanitize = NativeModules.NativeCoreModule?.sanitizePreviewSync;
+  if (typeof nativeSanitize === 'function') {
+    try {
+      return nativeSanitize(String(text), 140);
+    } catch (_) {}
+  }
   return String(text)
     .replace(/<br\s*\/?>/gi, ' ')
     .replace(/<[^>]+>/g, '')
@@ -112,6 +118,8 @@ export default function ChatsScreen({ navigation }: any) {
     creatorAddFriendDirect,
     stories,
     showDialog,
+    isOnlineConnected,
+    unreadMentionsMap,
   } = useApp();
 
   const { width: screenWidth } = useWindowDimensions();
@@ -268,6 +276,8 @@ export default function ChatsScreen({ navigation }: any) {
   }, [stories]);
 
   const [search, setSearch] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [unreadOnlyFilter, setUnreadOnlyFilter] = useState(false);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createMode, setCreateMode] = useState<'friend' | 'group' | 'channel' | 'invite'>('friend');
@@ -347,6 +357,8 @@ export default function ChatsScreen({ navigation }: any) {
     (folderKey: string, archivedOnly = false) => {
       const q = search.trim().toLowerCase();
       const custom = customFolders.find((f) => f.id === folderKey);
+      const nativeFuzzy = NativeModules.NativeCoreModule?.fuzzyScoreSync;
+      const scoreMap: Record<string, number> = {};
 
       const base = chats.filter((c) => {
         const inVault = hiddenVaultChatIds.includes(c.id);
@@ -355,6 +367,11 @@ export default function ChatsScreen({ navigation }: any) {
 
         const isArch = archivedChatIds.includes(c.id);
         if (archivedOnly ? !isArch : isArch) return false;
+
+        if (unreadOnlyFilter) {
+          const hasUnr = (c.unread || 0) > 0 || markedUnreadIds.includes(c.id) || (unreadMentionsMap[c.id] || 0) > 0;
+          if (!hasUnr) return false;
+        }
 
         if (!archivedOnly) {
           if (folderKey === 'dm' && c.type !== 'dm') return false;
@@ -365,8 +382,16 @@ export default function ChatsScreen({ navigation }: any) {
 
         if (q) {
           const info = getChatDisplay(c);
-          const nativeMatch = NativeModules.NativeCoreModule?.fastSearchMatchSync;
           const lastText = stripHtml(c.lastMsg);
+          if (typeof nativeFuzzy === 'function') {
+            const sName = nativeFuzzy(info.name, q) || 0;
+            const sMsg = nativeFuzzy(lastText, q) || 0;
+            const best = Math.max(sName, Math.round(sMsg * 0.75));
+            if (best <= 0) return false;
+            scoreMap[c.id] = best;
+            return true;
+          }
+          const nativeMatch = NativeModules.NativeCoreModule?.fastSearchMatchSync;
           if (typeof nativeMatch === 'function') {
             return nativeMatch(info.name, q) || nativeMatch(lastText, q);
           }
@@ -379,6 +404,10 @@ export default function ChatsScreen({ navigation }: any) {
       });
 
       const sorted = [...base].sort((a, b) => {
+        if (q && (scoreMap[a.id] || scoreMap[b.id])) {
+          const diff = (scoreMap[b.id] || 0) - (scoreMap[a.id] || 0);
+          if (diff !== 0) return diff;
+        }
         const ap = pinnedChatIds.includes(a.id) ? 1 : 0;
         const bp = pinnedChatIds.includes(b.id) ? 1 : 0;
         if (ap !== bp) return bp - ap;
@@ -410,7 +439,7 @@ export default function ChatsScreen({ navigation }: any) {
       }
       return sorted;
     },
-    [chats, search, me, usersMap, archivedChatIds, pinnedChatIds, customFolders, hiddenVaultChatIds, isVaultQuery]
+    [chats, search, me, usersMap, archivedChatIds, pinnedChatIds, customFolders, hiddenVaultChatIds, isVaultQuery, unreadOnlyFilter, markedUnreadIds, unreadMentionsMap]
   );
 
   const archivedChatsList = useMemo(
@@ -463,6 +492,7 @@ export default function ChatsScreen({ navigation }: any) {
     const isMarkedUnread = markedUnreadIds.includes(item.id);
     const draftText = drafts[item.id];
     const unreadCount = item.unread || 0;
+    const mentionCount = unreadMentionsMap[item.id] || 0;
 
     return (
       <ScalePressable
@@ -537,18 +567,25 @@ export default function ChatsScreen({ navigation }: any) {
                   {formatLastMsgPreview(item.lastMsg, me ? item.lastMsgUid === me.uid : false)}
                 </Text>
               )}
-              {unreadCount > 0 ? (
-                <View
-                  style={[
-                    styles.unreadBadge,
-                    { backgroundColor: isMuted ? 'rgba(148,163,184,0.35)' : appTheme.accent },
-                  ]}
-                >
-                  <Text style={[styles.unreadBadgeText, isMuted && { color: '#fff' }]}>{unreadCount}</Text>
-                </View>
-              ) : isMarkedUnread ? (
-                <View style={[styles.unreadBadge, { backgroundColor: appTheme.accent, minWidth: 12, height: 12, paddingHorizontal: 0 }]} />
-              ) : null}
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                {mentionCount > 0 && (
+                  <View style={[styles.unreadBadge, { backgroundColor: appTheme.accent, minWidth: 22, paddingHorizontal: 6 }]}>
+                    <Text style={styles.unreadBadgeText}>@</Text>
+                  </View>
+                )}
+                {unreadCount > 0 ? (
+                  <View
+                    style={[
+                      styles.unreadBadge,
+                      { backgroundColor: isMuted ? 'rgba(148,163,184,0.35)' : appTheme.accent },
+                    ]}
+                  >
+                    <Text style={[styles.unreadBadgeText, isMuted && { color: '#fff' }]}>{unreadCount}</Text>
+                  </View>
+                ) : isMarkedUnread ? (
+                  <View style={[styles.unreadBadge, { backgroundColor: appTheme.accent, minWidth: 12, height: 12, paddingHorizontal: 0 }]} />
+                ) : null}
+              </View>
             </View>
           </View>
         </GlassCard>
@@ -570,7 +607,7 @@ export default function ChatsScreen({ navigation }: any) {
                 style={styles.headerLogo}
               />
               <Text style={[styles.headerTitle, { color: appTheme.text }]} numberOfLines={1}>
-                NonsenseChat
+                {!isOnlineConnected ? '⏳ Ожидание сети...' : 'NonsenseChat'}
               </Text>
               {!storiesExpanded && storyMiniAvatars.length > 0 && (
                 <View style={styles.miniAvatarsStack}>
@@ -667,17 +704,99 @@ export default function ChatsScreen({ navigation }: any) {
             <Text style={styles.searchIcon}>🔍</Text>
             <TextInput
               style={[styles.searchInput, { color: appTheme.text }]}
-              placeholder="Поиск"
+              placeholder="Быстрый переход и поиск..."
               placeholderTextColor={appTheme.textSub}
               value={search}
               onChangeText={setSearch}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
             />
+            {(chats.some((c) => (c.unread || 0) > 0) || unreadOnlyFilter) && (
+              <TouchableOpacity
+                onPress={() => {
+                  triggerHaptic(8);
+                  setUnreadOnlyFilter((v) => !v);
+                }}
+                style={{
+                  paddingHorizontal: 9,
+                  paddingVertical: 4,
+                  borderRadius: 999,
+                  backgroundColor: unreadOnlyFilter ? appTheme.accent : 'rgba(255,255,255,0.08)',
+                  marginRight: 4,
+                }}
+              >
+                <Text style={{ color: unreadOnlyFilter ? '#000' : appTheme.textSub, fontSize: 11, fontWeight: '800' }}>
+                  Непрочит.
+                </Text>
+              </TouchableOpacity>
+            )}
             {search.length > 0 && (
               <TouchableOpacity onPress={() => setSearch('')} style={{ padding: 6 }}>
                 <Ionicons name="close-circle" size={18} color={appTheme.textSub} />
               </TouchableOpacity>
             )}
           </GlassCard>
+          {searchFocused && !search.trim() && chats.length > 0 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ gap: 10, paddingTop: 8, paddingHorizontal: 4 }}
+            >
+              {me && (
+                <TouchableOpacity
+                  onPress={() => navigation.navigate('ChatRoom', { chatId: `fav_${me.uid}`, name: 'Избранное' })}
+                  style={{ alignItems: 'center', width: 58 }}
+                >
+                  <View style={[styles.savedAva, { width: 44, height: 44, borderRadius: 22 }]}>
+                    <Text style={{ fontSize: 19 }}>🔖</Text>
+                  </View>
+                  <Text style={{ color: appTheme.text, fontSize: 10.5, fontWeight: '700', marginTop: 3 }} numberOfLines={1}>
+                    Избранное
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {chats
+                .filter((c) => !hiddenVaultChatIds.includes(c.id) && !archivedChatIds.includes(c.id))
+                .sort((a, b) => ((b.unread || 0) - (a.unread || 0)) || ((b.lastMsgAt || 0) - (a.lastMsgAt || 0)))
+                .slice(0, 10)
+                .map((c) => {
+                  const inf = getChatDisplay(c);
+                  return (
+                    <TouchableOpacity
+                      key={`qs_${c.id}`}
+                      onPress={() => navigation.navigate('ChatRoom', { chatId: c.id, name: inf.name })}
+                      style={{ alignItems: 'center', width: 58 }}
+                    >
+                      <View style={{ position: 'relative' }}>
+                        <FramedAvatar uri={inf.avatar} name={inf.name} size={44} online={inf.online} />
+                        {(c.unread || 0) > 0 && (
+                          <View
+                            style={{
+                              position: 'absolute',
+                              top: -2,
+                              right: -2,
+                              minWidth: 17,
+                              height: 17,
+                              borderRadius: 9,
+                              backgroundColor: appTheme.accent,
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              paddingHorizontal: 3,
+                            }}
+                          >
+                            <Text style={{ color: '#000', fontSize: 9.5, fontWeight: '900' }}>{c.unread}</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text style={{ color: appTheme.text, fontSize: 10.5, fontWeight: '600', marginTop: 3 }} numberOfLines={1}>
+                        {inf.name}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+            </ScrollView>
+          )}
           {search.trim().length > 0 && !isVaultQuery && (
             <TouchableOpacity
               activeOpacity={0.8}

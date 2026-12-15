@@ -279,6 +279,9 @@ export type ChatWallpaperKey = 'none' | 'stars' | 'bubbles' | 'mesh' | 'grid' | 
 interface AppContextValue {
   authUser: User | null;
   loadingAuth: boolean;
+  isOnlineConnected: boolean;
+  unreadMentionsMap: Record<string, number>;
+  clearChatMentions: (chatId: string) => void;
   me: UserProfile | null;
   chats: ChatItem[];
   incomingRequests: FriendRequestItem[];
@@ -433,6 +436,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [toastState, setToastState] = useState<ToastState | null>(null);
   const [dialogState, setDialogState] = useState<DialogConfig | null>(null);
   const [unreadMap, setUnreadMap] = useState<Record<string, number>>({});
+  const [unreadMentionsMap, setUnreadMentionsMap] = useState<Record<string, number>>({});
+  const [isOnlineConnected, setIsOnlineConnected] = useState<boolean>(true);
+  const bootCacheTimerRef = useRef<any>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
@@ -776,6 +782,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const markAllChatsRead = () => {
     triggerHaptic(14);
     setUnreadMap({});
+    setUnreadMentionsMap({});
     setMarkedUnreadIds([]);
     setChats((prev) => prev.map((c) => (c.unread ? { ...c, unread: 0 } : c)));
     if (Platform.OS === 'android') {
@@ -783,6 +790,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         NativeModules.NotificationModule?.clearAllNotifications?.();
       } catch (_) {}
     }
+  };
+
+  const clearChatMentions = (chatId: string) => {
+    if (!chatId) return;
+    setUnreadMentionsMap((prev) => {
+      if (!prev[chatId]) return prev;
+      const next = { ...prev };
+      delete next[chatId];
+      return next;
+    });
   };
 
   const toggleBlockUser = async (targetUid: string) => {
@@ -828,7 +845,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (deviceSessionId) {
       set(ref(rtdb, `users/${me.uid}/sessions/${deviceSessionId}`), {
         id: deviceSessionId,
-        device: Platform.OS === 'android' ? 'Android · NonsenseChat v3.1.9' : 'NonsenseChat Client',
+        device: Platform.OS === 'android' ? 'Android · NonsenseChat v3.2.0' : 'NonsenseChat Client',
         lastActive: Date.now(),
       }).catch(() => {});
     }
@@ -1461,10 +1478,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const reqsInitializedRef = useRef<boolean>(false);
   const prevReqIdsRef = useRef<Set<string>>(new Set());
   const usersMapRef = useRef<Record<string, UserProfile>>({});
+  const meRef = useRef<UserProfile | null>(null);
 
   useEffect(() => {
     usersMapRef.current = usersMap;
   }, [usersMap]);
+
+  useEffect(() => {
+    meRef.current = me;
+  }, [me]);
+
+  // Live RTDB connection monitor (.info/connected) with 1.8s cold-boot grace period
+  useEffect(() => {
+    let mounted = true;
+    let graceOver = false;
+    let latestConnected = true;
+    const graceTimer = setTimeout(() => {
+      graceOver = true;
+      if (mounted && !latestConnected) setIsOnlineConnected(false);
+    }, 1800);
+    const connRef = ref(rtdb, '.info/connected');
+    const unsub = onValue(connRef, (snap) => {
+      const ok = snap.val() === true;
+      latestConnected = ok;
+      if (!mounted) return;
+      if (ok) setIsOnlineConnected(true);
+      else if (graceOver) setIsOnlineConnected(false);
+    });
+    return () => {
+      mounted = false;
+      clearTimeout(graceTimer);
+      unsub();
+    };
+  }, []);
 
   const setActiveChatId = (chatId: string | null) => {
     activeChatIdRef.current = chatId;
@@ -1559,6 +1605,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!authUser) return;
     const uid = authUser.uid;
+    const bootKey = `nc_boot_cache_v32_${uid}`;
+
+    // Instant <25ms cold-start hydration from native disk cache before RTDB roundtrip
+    NativeModules.NativeStorageModule?.getItem?.(bootKey)
+      .then((rawCache: string | null) => {
+        if (!rawCache || chatsInitializedRef.current) return;
+        try {
+          const parsed = JSON.parse(rawCache);
+          if (parsed?.me && !meRef.current) setMe(parsed.me);
+          if (parsed?.users && typeof parsed.users === 'object') {
+            setUsersMap((prev) => (Object.keys(prev).length > 0 ? prev : parsed.users));
+          }
+          if (Array.isArray(parsed?.chats) && parsed.chats.length > 0) {
+            setChats((prev) => (prev.length > 0 ? prev : parsed.chats));
+          }
+        } catch (_) {}
+      })
+      .catch(() => {});
 
     const myRef = ref(rtdb, `users/${uid}`);
     const unsubMe = onValue(myRef, (snap) => {
@@ -1617,6 +1681,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           if (!isInitial && hasNewMsg && cid !== activeChatIdRef.current && raw.lastMsgUid !== uid) {
             newUnreads[cid] = (newUnreads[cid] || 0) + 1;
+            const myNickLower = (meRef.current?.nickLower || meRef.current?.nick || '').toLowerCase();
+            const mentionList = toArray<string>(raw.lastMsgMentionUids);
+            const mentionedMe =
+              mentionList.includes(uid) ||
+              raw.lastMsgReplyToUid === uid ||
+              (!!myNickLower && cleanBody.toLowerCase().includes(`@${myNickLower}`));
+            if (mentionedMe) {
+              setUnreadMentionsMap((prev) => ({ ...prev, [cid]: (prev[cid] || 0) + 1 }));
+            }
             const otherUid = raw.type === 'dm' ? members.find((m) => m !== uid) : undefined;
             const partner = otherUid ? usersMapRef.current[otherUid] : undefined;
             const title =
@@ -1650,26 +1723,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
 
       chatsInitializedRef.current = true;
+      const persistCompactBootCache = (sortedChats: ChatItem[]) => {
+        if (bootCacheTimerRef.current) clearTimeout(bootCacheTimerRef.current);
+        bootCacheTimerRef.current = setTimeout(() => {
+          try {
+            const topChats = sortedChats.slice(0, 70).map((c) => ({
+              id: c.id,
+              type: c.type,
+              name: c.name || '',
+              avatar: typeof c.avatar === 'string' && c.avatar.length < 24000 ? c.avatar : '',
+              members: c.members,
+              lastMsg: String(c.lastMsg || '').slice(0, 180),
+              lastMsgAt: c.lastMsgAt || 0,
+              lastMsgUid: c.lastMsgUid || '',
+              unread: c.unread || 0,
+              topicsEnabled: !!c.topicsEnabled,
+            }));
+            const relevantUsers: Record<string, any> = {};
+            topChats.forEach((c) => {
+              (c.members || []).slice(0, 6).forEach((mUid) => {
+                const u = usersMapRef.current[mUid];
+                if (u && !relevantUsers[mUid]) {
+                  relevantUsers[mUid] = {
+                    ...u,
+                    avatar: u.avatar && u.avatar.length < 24000 ? u.avatar : '',
+                    ava: u.ava && u.ava.length < 24000 ? u.ava : '',
+                    avatarHistory: [],
+                  };
+                }
+              });
+            });
+            const payload = JSON.stringify({
+              me: meRef.current
+                ? {
+                    ...meRef.current,
+                    avatar: meRef.current.avatar && meRef.current.avatar.length < 32000 ? meRef.current.avatar : '',
+                    ava: meRef.current.ava && meRef.current.ava.length < 32000 ? meRef.current.ava : '',
+                    avatarHistory: [],
+                  }
+                : null,
+              chats: topChats,
+              users: relevantUsers,
+            });
+            NativeModules.NativeStorageModule?.setItem?.(bootKey, payload).catch(() => {});
+          } catch (_) {}
+        }, 1200);
+      };
+
       if (Object.keys(newUnreads).length > 0) {
         setUnreadMap((prev) => {
           const merged = { ...prev };
           Object.keys(newUnreads).forEach((cid) => {
             merged[cid] = (merged[cid] || 0) + newUnreads[cid];
           });
-          setChats(
-            list
-              .map((c) => ({ ...c, unread: merged[c.id] || 0 }))
-              .sort((a, b) => (b.lastMsgAt || 0) - (a.lastMsgAt || 0))
-          );
+          const sorted = list
+            .map((c) => ({ ...c, unread: merged[c.id] || 0 }))
+            .sort((a, b) => (b.lastMsgAt || 0) - (a.lastMsgAt || 0));
+          setChats(sorted);
+          persistCompactBootCache(sorted);
           return merged;
         });
       } else {
         setUnreadMap((prev) => {
-          setChats(
-            list
-              .map((c) => ({ ...c, unread: prev[c.id] || 0 }))
-              .sort((a, b) => (b.lastMsgAt || 0) - (a.lastMsgAt || 0))
-          );
+          const sorted = list
+            .map((c) => ({ ...c, unread: prev[c.id] || 0 }))
+            .sort((a, b) => (b.lastMsgAt || 0) - (a.lastMsgAt || 0));
+          setChats(sorted);
+          persistCompactBootCache(sorted);
           return prev;
         });
       }
@@ -2165,6 +2285,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       value={{
         authUser,
         loadingAuth,
+        isOnlineConnected,
+        unreadMentionsMap,
+        clearChatMentions,
         me,
         chats,
         incomingRequests,

@@ -19,7 +19,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Ionicons from 'react-native-vector-icons/Ionicons';
-import { ref, onValue, push, set, update, remove } from 'firebase/database';
+import { ref, onValue, push, set, update, remove, query, limitToLast } from 'firebase/database';
 import {
   rtdb,
   triggerHaptic,
@@ -394,6 +394,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     usersMap,
     appTheme,
     showToast,
+    isOnlineConnected,
+    unreadMentionsMap,
+    clearChatMentions,
     giftPirozhki,
     setActiveChatId,
     drafts,
@@ -421,8 +424,14 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   } = useApp();
 
   const [messages, setMessages] = useState<any[]>([]);
+  const [optimisticMsgs, setOptimisticMsgs] = useState<any[]>([]);
+  const [msgLimit, setMsgLimit] = useState<number>(100);
+  const [hasMoreOlder, setHasMoreOlder] = useState<boolean>(false);
+  const [viewOnceNext, setViewOnceNext] = useState<boolean>(false);
+  const [seenMentionIds, setSeenMentionIds] = useState<Record<string, boolean>>({});
+  const roomCacheTimerRef = useRef<any>(null);
   const [text, setText] = useState('');
-  const [replyTo, setReplyTo] = useState<{ id: string; author: string; text: string; quote?: string } | null>(null);
+  const [replyTo, setReplyTo] = useState<{ id: string; author: string; text: string; quote?: string; uid?: string } | null>(null);
   const [editingMsg, setEditingMsg] = useState<{ id: string; text: string } | null>(null);
 
   // Interactive UI sheets & modals
@@ -514,13 +523,34 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     : partner?.nick || chat?.name || paramName || 'Чат';
 
   useEffect(() => {
+    setMsgLimit(100);
+    setHasMoreOlder(false);
+    setOptimisticMsgs([]);
+    setViewOnceNext(false);
+    setSeenMentionIds({});
+    if (!chatId) return;
+    // Instant <15ms room open from lightweight per-chat cache
+    NativeModules.NativeStorageModule?.getItem?.(`nc_room_v32_${chatId}`)
+      .then((cachedRaw: string | null) => {
+        if (!cachedRaw) return;
+        try {
+          const parsed = JSON.parse(cachedRaw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setMessages((prev) => (prev.length > 0 ? prev : parsed));
+          }
+        } catch (_) {}
+      })
+      .catch(() => {});
+  }, [chatId]);
+
+  useEffect(() => {
     if (!chatId) return;
     setActiveChatId(chatId);
     if (drafts[chatId] && !text) {
       setText(drafts[chatId]);
     }
-    const msgsRef = ref(rtdb, `messages/${chatId}`);
-    const unsub = onValue(msgsRef, (snap) => {
+    const msgsQuery = query(ref(rtdb, `messages/${chatId}`), limitToLast(msgLimit));
+    const unsub = onValue(msgsQuery, (snap) => {
       const val = snap.val() || {};
       const list = Object.keys(val)
         .filter((k) => val[k] && typeof val[k] === 'object')
@@ -531,6 +561,34 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         }))
         .sort((a, b) => (a._atMs - b._atMs) || a.id.localeCompare(b.id));
       setMessages(list);
+      setHasMoreOlder(list.length >= msgLimit);
+      setOptimisticMsgs((prev) => (prev.length === 0 ? prev : prev.filter((o) => !val[o.id])));
+
+      if (roomCacheTimerRef.current) clearTimeout(roomCacheTimerRef.current);
+      roomCacheTimerRef.current = setTimeout(() => {
+        try {
+          const light = list.slice(-35).map((m) => ({
+            id: m.id,
+            uid: m.uid,
+            author: m.author || '',
+            at: m.at || m._atMs || 0,
+            _atMs: m._atMs || 0,
+            type: m.type || 'text',
+            text: typeof m.text === 'string' ? m.text.slice(0, 1200) : '',
+            replyTo: m.replyTo || null,
+            reactions: m.reactions || null,
+            edited: !!m.edited,
+            views: m.views || null,
+            viewOnce: !!m.viewOnce,
+            destroyed: !!m.destroyed,
+            duration: m.duration || 0,
+            fileName: m.fileName || '',
+            fileSize: m.fileSize || 0,
+            photoUrl: typeof m.photoUrl === 'string' && m.photoUrl.length < 24000 ? m.photoUrl : '',
+          }));
+          NativeModules.NativeStorageModule?.setItem?.(`nc_room_v32_${chatId}`, JSON.stringify(light)).catch(() => {});
+        } catch (_) {}
+      }, 900);
     });
 
     const typingRef = ref(rtdb, `typing/${chatId}`);
@@ -572,11 +630,12 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       unsubVr();
       if (recTimerRef.current) clearInterval(recTimerRef.current);
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      if (roomCacheTimerRef.current) clearTimeout(roomCacheTimerRef.current);
       if (me?.uid) {
         remove(ref(rtdb, `typing/${chatId}/${me.uid}`)).catch(() => {});
       }
     };
-  }, [chatId]);
+  }, [chatId, msgLimit]);
 
   // Auto-dispatch due scheduled messages while chat is open
   useEffect(() => {
@@ -710,25 +769,81 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     else emitTypingStatus(null);
   };
 
+  const mergedMessages = useMemo(() => {
+    if (optimisticMsgs.length === 0) return messages;
+    const known = new Set(messages.map((m) => m.id));
+    const extras = optimisticMsgs.filter((o) => !known.has(o.id));
+    return extras.length > 0 ? [...messages, ...extras] : messages;
+  }, [messages, optimisticMsgs]);
+
   const invertedFeed = useMemo(() => {
-    const visibleMsgs = messages.filter((m) => {
+    const visibleMsgs = mergedMessages.filter((m) => {
       if (me?.uid && m.hiddenFor && m.hiddenFor[me.uid]) return false;
       if (chat?.topicsEnabled && activeTopicId !== 'all' && m.topicId !== activeTopicId) return false;
       if (isSaved && savedTagFilter !== 'all') {
-        if (savedTagFilter === '#медиа') {
-          return !!(m.photoUrl || m.fileUrl || m.audioUrl || m.coverUrl);
+        if (savedTagFilter === 'media' || savedTagFilter === '#медиа') {
+          return !!(m.photoUrl || m.imageUrl || m.coverUrl || m.videoUrl || m.type === 'album' || m.type === 'gif' || m.type === 'video_note');
         }
-        return String(m.text || '').toLowerCase().includes(savedTagFilter);
+        if (savedTagFilter === 'files') {
+          return !!(m.type === 'file' || m.fileUrl);
+        }
+        if (savedTagFilter === 'links' || savedTagFilter === '#ссылки') {
+          return /https?:\/\/[^\s]+/i.test(String(m.text || ''));
+        }
+        if (savedTagFilter === 'voice') {
+          return !!(m.type === 'voice' || m.type === 'audio' || m.type === 'music' || m.audioUrl || m.voiceUrl);
+        }
+        return String(m.text || '').toLowerCase().includes(savedTagFilter.toLowerCase());
       }
       return true;
     });
+
+    const canGroupMsg = (m: any) =>
+      !!m &&
+      !!m.uid &&
+      chat?.type !== 'channel' &&
+      !m.forwardedFrom &&
+      m.type !== 'system' &&
+      m.type !== 'call_log' &&
+      m.type !== 'pirozhki_gift' &&
+      m.type !== 'gift' &&
+      m.type !== 'sticker' &&
+      m.type !== 'video_note' &&
+      m.type !== 'round' &&
+      m.type !== 'circle' &&
+      m.type !== 'game';
+
     const items: any[] = [];
     for (let i = visibleMsgs.length - 1; i >= 0; i--) {
       const m = visibleMsgs[i];
-      items.push(m);
       const prev = i > 0 ? visibleMsgs[i - 1] : null;
+      const next = i + 1 < visibleMsgs.length ? visibleMsgs[i + 1] : null;
       const curDay = m._atMs ? new Date(m._atMs).toDateString() : '';
       const prevDay = prev?._atMs ? new Date(prev._atMs).toDateString() : '';
+      const nextDay = next?._atMs ? new Date(next._atMs).toDateString() : '';
+
+      const groupedWithPrev =
+        canGroupMsg(m) &&
+        canGroupMsg(prev) &&
+        prev.uid === m.uid &&
+        !!prev.isAi === !!m.isAi &&
+        curDay === prevDay &&
+        Math.abs((m._atMs || 0) - (prev._atMs || 0)) < 180000;
+
+      const groupedWithNext =
+        canGroupMsg(m) &&
+        canGroupMsg(next) &&
+        next.uid === m.uid &&
+        !!next.isAi === !!m.isAi &&
+        curDay === nextDay &&
+        Math.abs((next._atMs || 0) - (m._atMs || 0)) < 180000;
+
+      items.push({
+        ...m,
+        _groupFirst: !groupedWithPrev,
+        _groupLast: !groupedWithNext,
+      });
+
       if (curDay && curDay !== prevDay) {
         items.push({
           id: `__date_${m.id}`,
@@ -738,7 +853,40 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       }
     }
     return items;
-  }, [messages, me?.uid, chat?.topicsEnabled, activeTopicId, isSaved, savedTagFilter]);
+  }, [mergedMessages, me?.uid, chat?.topicsEnabled, chat?.type, activeTopicId, isSaved, savedTagFilter]);
+
+  const pendingMentionTargets = useMemo(() => {
+    if (!me?.uid || !chatId || isSaved || isAiHub) return [];
+    const hasBadge = (unreadMentionsMap[chatId] || 0) > 0;
+    const myNickLower = (me.nickLower || me.nick || '').toLowerCase();
+    const myLastRead = Number(chat?.lastReadAt?.[me.uid]) || 0;
+    return messages
+      .slice(-80)
+      .filter((m) => {
+        if (!m?.id || m.uid === me.uid || seenMentionIds[m.id]) return false;
+        if (!hasBadge && myLastRead > 0 && (m._atMs || 0) <= myLastRead) return false;
+        const txt = String(m.text || '').toLowerCase();
+        const isMention = !!myNickLower && txt.includes(`@${myNickLower}`);
+        const isReplyToMe =
+          m.replyTo?.uid === me.uid ||
+          (!!myNickLower && String(m.replyTo?.author || '').toLowerCase() === myNickLower);
+        return isMention || isReplyToMe;
+      })
+      .map((m) => m.id);
+  }, [messages, me?.uid, me?.nick, me?.nickLower, chatId, isSaved, isAiHub, unreadMentionsMap, seenMentionIds, chat?.lastReadAt]);
+
+  const jumpToNextUnreadMention = () => {
+    if (pendingMentionTargets.length === 0) {
+      if (chatId) clearChatMentions(chatId);
+      return;
+    }
+    const targetId = pendingMentionTargets[0];
+    setSeenMentionIds((prev) => ({ ...prev, [targetId]: true }));
+    if (pendingMentionTargets.length <= 1 && chatId) {
+      clearChatMentions(chatId);
+    }
+    scrollToMessageId(targetId);
+  };
 
   const maxOtherReadAt = useMemo(() => {
     if (isSaved) return Number.MAX_SAFE_INTEGER;
@@ -812,6 +960,11 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     if (activeTopicId !== 'all' || savedTagFilter !== 'all') {
       setActiveTopicId('all');
       setSavedTagFilter('all');
+      return;
+    }
+
+    if (jumpToMsgId && !messages.some((m) => m.id === jumpToMsgId) && hasMoreOlder && msgLimit < 600) {
+      setMsgLimit((prev) => prev + 200);
       return;
     }
 
@@ -985,21 +1138,74 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     }
   };
 
-  const pushChatMessage = async (payload: any, previewText: string, silent = false) => {
+  const extractMentionUids = (rawText?: string): string[] => {
+    if (!rawText) return [];
+    const matches = String(rawText).match(/@([a-zA-Zа-яА-ЯёЁ0-9_]+)/g);
+    if (!matches) return [];
+    const uids = new Set<string>();
+    matches.forEach((tok) => {
+      const handle = tok.slice(1).toLowerCase();
+      const hit = Object.values(usersMap).find(
+        (u) => u.uid !== me?.uid && ((u.nickLower || u.nick || '').toLowerCase() === handle || u.nick.toLowerCase() === handle)
+      );
+      if (hit) uids.add(hit.uid);
+    });
+    return Array.from(uids);
+  };
+
+  const consumeViewOnceMedia = (msg: any) => {
+    if (!msg?.id || !msg.viewOnce || !chatId || msg.uid === me?.uid) return;
+    update(ref(rtdb, `messages/${chatId}/${msg.id}`), {
+      destroyed: true,
+      photoUrl: null,
+      imageUrl: null,
+      audioUrl: null,
+      voiceUrl: null,
+      videoUrl: null,
+    }).catch(() => {});
+  };
+
+  const pushChatMessage = async (payload: any, previewText: string, silent = false, existingKey?: string) => {
     const now = Date.now();
     const enriched =
       me?.uid && !payload.views
         ? { ...payload, views: { [me.uid]: now } }
         : payload;
-    const newRef = push(ref(rtdb, `messages/${chatId}`));
-    await set(newRef, enriched);
-    await update(ref(rtdb, `chats/${chatId}`), {
-      lastMsg: previewText,
-      lastMsgId: newRef.key || '',
-      lastMsgAt: now,
-      lastMsgUid: me?.uid || '',
-      lastMsgSilent: silent,
-    });
+    const newRef = existingKey
+      ? ref(rtdb, `messages/${chatId}/${existingKey}`)
+      : push(ref(rtdb, `messages/${chatId}`));
+    const msgKey = existingKey || newRef.key || `opt_${now}`;
+    const mentionUids = extractMentionUids(enriched.text);
+
+    // 0ms Optimistic UI injection before network roundtrip
+    setOptimisticMsgs((prev) => [
+      ...prev.filter((o) => o.id !== msgKey),
+      {
+        id: msgKey,
+        ...enriched,
+        _atMs: now,
+        _sendStatus: 'sending',
+        _retryPayload: enriched,
+        _retryPreview: previewText,
+      },
+    ]);
+
+    try {
+      await set(newRef, enriched);
+      await update(ref(rtdb, `chats/${chatId}`), {
+        lastMsg: previewText,
+        lastMsgId: msgKey,
+        lastMsgAt: now,
+        lastMsgUid: me?.uid || '',
+        lastMsgSilent: silent,
+        lastMsgMentionUids: mentionUids.length > 0 ? mentionUids : null,
+        lastMsgReplyToUid: enriched.replyTo?.uid || null,
+      });
+    } catch (_) {
+      setOptimisticMsgs((prev) =>
+        prev.map((o) => (o.id === msgKey ? { ...o, _sendStatus: 'error' } : o))
+      );
+    }
   };
 
   const sendTextOrSaveEdit = async (silent = false, effectEmoji = '') => {
@@ -1160,12 +1366,16 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       };
       if (opts?.paidCost && opts.paidCost > 0) payload.paidCost = opts.paidCost;
       if (opts?.authorSig) payload.authorSignature = me.nick;
-      if (selfDestructSec > 0) {
+      if (viewOnceNext) {
+        payload.viewOnce = true;
+      } else if (selfDestructSec > 0) {
         payload.selfDestructSec = selfDestructSec;
       }
       await pushChatMessage(
         payload,
-        selfDestructSec > 0
+        payload.viewOnce
+          ? '1️⃣ Одноразовое фото'
+          : selfDestructSec > 0
           ? `🔥 Сгорающее фото (${selfDestructSec}с)`
           : opts?.spoiler
           ? '✨ Скрытое фото'
@@ -1174,6 +1384,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           : '📷 Фото'
       );
     }
+    if (viewOnceNext) setViewOnceNext(false);
     triggerHaptic(15);
   };
 
@@ -1304,7 +1515,14 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       payload.audioUrl = videoDataUrl;
       payload.voiceUrl = videoDataUrl;
     }
-    await pushChatMessage(payload, `🎥 Кружочек (${formatDuration(durationSec || 3)})`);
+    if (viewOnceNext) {
+      payload.viewOnce = true;
+      setViewOnceNext(false);
+    }
+    await pushChatMessage(
+      payload,
+      payload.viewOnce ? '1️⃣ Одноразовый кружочек' : `🎥 Кружочек (${formatDuration(durationSec || 3)})`
+    );
     triggerHaptic(18);
   };
 
@@ -1435,7 +1653,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     setVoiceDraft(null);
     stopVoiceMessage();
     setPlayingMsgId(null);
-    const payload = {
+    const isOnce = viewOnceNext;
+    if (isOnce) setViewOnceNext(false);
+    const payload: any = {
       ...buildBasePayload(),
       type: 'voice',
       audioUrl: d.dataUrl,
@@ -1443,7 +1663,11 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       duration: d.duration,
       text: '',
     };
-    await pushChatMessage(payload, `🎤 Голосовое (${formatDuration(d.duration)})`);
+    if (isOnce) payload.viewOnce = true;
+    await pushChatMessage(
+      payload,
+      isOnce ? '1️⃣ Одноразовое ГС' : `🎤 Голосовое (${formatDuration(d.duration)})`
+    );
     triggerHaptic(15);
   };
 
@@ -1457,7 +1681,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     try {
       const res = await stopNativeVoiceRecording();
       if (!res?.dataUrl || !me) return;
-      const payload = {
+      const isOnce = viewOnceNext;
+      if (isOnce) setViewOnceNext(false);
+      const payload: any = {
         ...buildBasePayload(),
         type: 'voice',
         audioUrl: res.dataUrl,
@@ -1465,7 +1691,11 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         duration: res.duration || recSec || 1,
         text: '',
       };
-      await pushChatMessage(payload, `🎤 Голосовое (${formatDuration(res.duration)})`);
+      if (isOnce) payload.viewOnce = true;
+      await pushChatMessage(
+        payload,
+        isOnce ? '1️⃣ Одноразовое ГС' : `🎤 Голосовое (${formatDuration(res.duration)})`
+      );
       triggerHaptic(15);
     } catch (e: any) {
       showToast('Ошибка записи', e?.message || 'Не удалось сохранить голосовое', 'error');
@@ -1860,6 +2090,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             id: item.id,
             author: authorName,
             text: decodeMsgText(item.text) || 'Медиа',
+            uid: item.uid,
           })
         }
         onDoubleTapReact={() => toggleReaction(item, '❤️')}
@@ -1870,6 +2101,8 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           style={[
             styles.msgRow,
             isMine ? styles.msgRowOut : styles.msgRowIn,
+            item._groupLast === false && { marginBottom: 1.5, paddingBottom: 0 },
+            item._groupFirst === false && { marginTop: 1.5, paddingTop: 0 },
             isSelected && styles.msgRowSelected,
             isHighlighted && { backgroundColor: appTheme.accentSoft, borderRadius: 16, paddingVertical: 3 },
           ]}
@@ -1895,12 +2128,14 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                 ? {
                     backgroundColor: appTheme.bubbleOut,
                     borderColor: appTheme.specular,
-                    borderBottomRightRadius: 8,
+                    borderTopRightRadius: item._groupFirst === false ? 8 : 20,
+                    borderBottomRightRadius: item._groupLast === false ? 8 : 6,
                   }
                 : {
                     backgroundColor: appTheme.bubbleIn,
                     borderColor: appTheme.border,
-                    borderBottomLeftRadius: 8,
+                    borderTopLeftRadius: item._groupFirst === false ? 8 : 20,
+                    borderBottomLeftRadius: item._groupLast === false ? 8 : 6,
                   },
             ]}
           >
@@ -1910,7 +2145,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
               </Text>
             ) : null}
 
-            {(!isMine || prefix || admTitle) && (
+            {item._groupFirst !== false && (!isMine || prefix || admTitle) && (
               <View style={styles.bubbleAuthorRow}>
                 {!isMine && (
                   <TouchableOpacity
@@ -1992,7 +2227,6 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                         setSearchQuery(tag);
                       }}
                       onCopyCode={(code) => {
-                        Share.share({ message: code }).catch(() => {});
                         showToast('Код скопирован 📋', code.slice(0, 36), 'success');
                       }}
                     />
@@ -2042,15 +2276,15 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                   </View>
                 ) : null}
 
-                {/* Photo Preview -> Self-destruct, Spoiler, Edits or Lightbox */}
+                {/* Photo Preview -> View-Once, Self-destruct, Spoiler, Edits or Lightbox */}
                 {item.destroyed ? (
                   <View style={styles.destroyedBox}>
-                    <Text style={{ color: '#fb923c', fontSize: 12.5, fontWeight: '700' }}>
-                      🔥 Сгорающее фото исчезло
+                    <Text style={{ color: item.viewOnce ? appTheme.accent : '#fb923c', fontSize: 12.5, fontWeight: '700' }}>
+                      {item.viewOnce ? '1️⃣ Одноразовое сообщение просмотрено' : '🔥 Сгорающее фото исчезло'}
                     </Text>
                   </View>
                 ) : photoUri ? (
-                  item.selfDestructSec > 0 ? (
+                  item.viewOnce || item.selfDestructSec > 0 ? (
                     <TouchableOpacity
                       activeOpacity={0.85}
                       style={styles.selfDestructTile}
@@ -2060,12 +2294,18 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                         setLightboxUri(photoUri);
                       }}
                     >
-                      <Ionicons name="flame" size={28} color="#fb923c" />
+                      <Ionicons
+                        name={item.viewOnce ? 'eye-off-outline' : 'flame'}
+                        size={26}
+                        color={item.viewOnce ? appTheme.accent : '#fb923c'}
+                      />
                       <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13, marginTop: 4 }}>
-                        Сгорающее фото ({item.selfDestructSec}с)
+                        {item.viewOnce
+                          ? '1️⃣ Одноразовое фото'
+                          : `Сгорающее фото (${item.selfDestructSec}с)`}
                       </Text>
                       <Text style={{ color: 'rgba(255,255,255,0.65)', fontSize: 11 }}>
-                        Нажмите, чтобы посмотреть
+                        {item.viewOnce ? 'Исчезнет сразу после закрытия' : 'Нажмите, чтобы посмотреть'}
                       </Text>
                     </TouchableOpacity>
                   ) : (
@@ -2222,7 +2462,18 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                           );
                         })}
                       </View>
-                      <Text style={styles.voiceDur}>{formatDuration(item.duration || 2)}</Text>
+                      <Text style={styles.voiceDur}>
+                        {item.viewOnce ? '1️⃣ ' : ''}
+                        {formatDuration(item.duration || 2)}
+                      </Text>
+                      {item.viewOnce && !isMine && !item.destroyed && (
+                        <TouchableOpacity
+                          onPress={() => consumeViewOnceMedia(item)}
+                          style={[styles.speedPill, { marginLeft: 4 }]}
+                        >
+                          <Text style={{ color: '#fb923c', fontSize: 10, fontWeight: '900' }}>Скрыть</Text>
+                        </TouchableOpacity>
+                      )}
                       {isPlaying && (
                         <TouchableOpacity style={styles.speedPill} onPress={cycleGlobalAudioSpeed}>
                           <Text style={{ color: appTheme.accent, fontSize: 10.5, fontWeight: '900' }}>
@@ -2391,7 +2642,6 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                     setSearchQuery(tag);
                   }}
                   onCopyCode={(code) => {
-                    Share.share({ message: code }).catch(() => {});
                     showToast('Код скопирован 📋', code.slice(0, 36), 'success');
                   }}
                   onTimecodePress={(sec) => {
@@ -2484,14 +2734,35 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                 {item.edited ? 'изм. · ' : ''}
                 {timeStr}
               </Text>
-              {isMine && (
-                <Ionicons
-                  name={isReadByPeer ? 'checkmark-done' : 'checkmark'}
-                  size={14}
-                  color={isReadByPeer ? appTheme.accent : 'rgba(255,255,255,0.55)'}
-                  style={{ marginLeft: 3 }}
-                />
-              )}
+              {isMine &&
+                (item._sendStatus === 'error' ? (
+                  <TouchableOpacity
+                    onPress={() =>
+                      item._retryPayload &&
+                      pushChatMessage(item._retryPayload, item._retryPreview || 'Сообщение', !!item.silent, item.id)
+                    }
+                    style={{ flexDirection: 'row', alignItems: 'center', marginLeft: 5 }}
+                  >
+                    <Ionicons name="alert-circle" size={14} color="#f87171" />
+                    <Text style={{ color: '#f87171', fontSize: 10.5, fontWeight: '800', marginLeft: 2 }}>
+                      Повторить
+                    </Text>
+                  </TouchableOpacity>
+                ) : item._sendStatus === 'sending' ? (
+                  <Ionicons
+                    name="time-outline"
+                    size={13}
+                    color="rgba(255,255,255,0.55)"
+                    style={{ marginLeft: 3 }}
+                  />
+                ) : (
+                  <Ionicons
+                    name={isReadByPeer ? 'checkmark-done' : 'checkmark'}
+                    size={14}
+                    color={isReadByPeer ? appTheme.accent : 'rgba(255,255,255,0.55)'}
+                    style={{ marginLeft: 3 }}
+                  />
+                ))}
             </View>
 
             {isChannelPost && (
@@ -2591,7 +2862,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                     style={[
                       styles.chatSub,
                       {
-                        color: partnerTypingMode
+                        color: !isOnlineConnected
+                          ? '#fbbf24'
+                          : partnerTypingMode
                           ? appTheme.accent
                           : partner?.online
                           ? '#4ade80'
@@ -2600,7 +2873,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                     ]}
                     numberOfLines={1}
                   >
-                    {aiGenerating
+                    {!isOnlineConnected
+                      ? '⏳ Ожидание сети...'
+                      : aiGenerating
                       ? `🤖 ${aiSettings.activeProvider.toUpperCase()} генерирует...`
                       : partnerTypingMode === 'recording'
                       ? 'записывает голосовое...'
@@ -2749,16 +3024,23 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           </View>
         ) : null}
 
-        {/* Smart Saved Messages Tag Filter Bar */}
+        {/* Smart Saved Messages 2.0 Auto-Categorized Filter Bar */}
         {isSaved && (
           <View style={{ paddingHorizontal: 12, paddingBottom: 4 }}>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {['all', '#важное', '#идеи', '#ссылки', '#медиа'].map((tag) => {
-                const act = savedTagFilter === tag;
+              {[
+                { key: 'all', label: '🔖 Все' },
+                { key: 'media', label: '🖼️ Медиа' },
+                { key: 'files', label: '📄 Файлы' },
+                { key: 'links', label: '🔗 Ссылки' },
+                { key: 'voice', label: '🎤 Голос' },
+                { key: '#важное', label: '#важное' },
+              ].map((tab) => {
+                const act = savedTagFilter === tab.key;
                 return (
                   <TouchableOpacity
-                    key={tag}
-                    onPress={() => setSavedTagFilter(tag)}
+                    key={tab.key}
+                    onPress={() => setSavedTagFilter(tab.key)}
                     style={[
                       styles.mentionChip,
                       {
@@ -2768,7 +3050,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                     ]}
                   >
                     <Text style={{ color: act ? appTheme.accent : appTheme.textSub, fontSize: 12, fontWeight: '800' }}>
-                      {tag === 'all' ? '🔖 Все заметки' : tag}
+                      {tab.label}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -2850,10 +3132,28 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           inverted
           keyExtractor={(item) => item.id}
           renderItem={renderMessage}
-          initialNumToRender={20}
-          maxToRenderPerBatch={15}
-          windowSize={11}
+          initialNumToRender={18}
+          maxToRenderPerBatch={14}
+          updateCellsBatchingPeriod={35}
+          windowSize={9}
+          removeClippedSubviews={Platform.OS === 'android'}
           contentContainerStyle={styles.feedContent}
+          onEndReachedThreshold={0.35}
+          onEndReached={() => {
+            if (hasMoreOlder) setMsgLimit((prev) => prev + 100);
+          }}
+          ListFooterComponent={
+            hasMoreOlder ? (
+              <TouchableOpacity
+                onPress={() => setMsgLimit((prev) => prev + 100)}
+                style={{ alignSelf: 'center', paddingVertical: 8, paddingHorizontal: 14, marginVertical: 6, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.07)' }}
+              >
+                <Text style={{ color: appTheme.accent, fontSize: 12, fontWeight: '700' }}>
+                  ↑ Загрузить более ранние сообщения
+                </Text>
+              </TouchableOpacity>
+            ) : null
+          }
           onScroll={(e) => setShowScrollBottom(e.nativeEvent.contentOffset.y > 140)}
           scrollEventThrottle={32}
           onScrollToIndexFailed={(info) => {
@@ -2871,6 +3171,44 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             }, 160);
           }}
         />
+
+        {/* Floating @ Unread Mention / Reply Jump FAB */}
+        {pendingMentionTargets.length > 0 && (
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={[
+              styles.scrollBottomFab,
+              {
+                bottom: showScrollBottom ? 132 : 80,
+                backgroundColor: appTheme.accent,
+                borderColor: appTheme.specular,
+              },
+            ]}
+            onPress={jumpToNextUnreadMention}
+          >
+            <Text style={{ color: '#000', fontSize: 18, fontWeight: '900' }}>@</Text>
+            {pendingMentionTargets.length > 1 && (
+              <View
+                style={{
+                  position: 'absolute',
+                  top: -5,
+                  right: -5,
+                  minWidth: 18,
+                  height: 18,
+                  borderRadius: 9,
+                  backgroundColor: '#ef4444',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingHorizontal: 4,
+                }}
+              >
+                <Text style={{ color: '#fff', fontSize: 10, fontWeight: '900' }}>
+                  {pendingMentionTargets.length}
+                </Text>
+              </View>
+            )}
+          </TouchableOpacity>
+        )}
 
         {/* Floating Scroll to Bottom Button */}
         {showScrollBottom && (
@@ -2972,8 +3310,24 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                 </Text>
               </TouchableOpacity>
               <Text style={{ color: appTheme.text, flex: 1, fontWeight: '700', fontSize: 13 }}>
-                🎤 Черновик ГС ({formatDuration(voiceDraft.duration)})
+                {viewOnceNext ? '1️⃣ ' : '🎤 '}Черновик ГС ({formatDuration(voiceDraft.duration)})
               </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  triggerHaptic(8);
+                  setViewOnceNext((v) => !v);
+                }}
+                style={{
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: 999,
+                  backgroundColor: viewOnceNext ? appTheme.accent : 'rgba(255,255,255,0.1)',
+                }}
+              >
+                <Text style={{ color: viewOnceNext ? '#000' : appTheme.textSub, fontSize: 11.5, fontWeight: '900' }}>
+                  1×
+                </Text>
+              </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
                   stopVoiceMessage();
@@ -3148,7 +3502,31 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                   <Text style={{ color: '#000', fontSize: 16, fontWeight: '900' }}>➤</Text>
                 </TouchableOpacity>
               ) : (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() => {
+                      triggerHaptic(8);
+                      setViewOnceNext((v) => {
+                        const next = !v;
+                        if (next) showToast('Одноразовый режим 1×', 'Следующее ГС или кружок исчезнет после просмотра', 'info');
+                        return next;
+                      });
+                    }}
+                    style={[
+                      styles.composerIconBtn,
+                      {
+                        width: 28,
+                        height: 28,
+                        borderRadius: 14,
+                        backgroundColor: viewOnceNext ? appTheme.accent : 'rgba(255,255,255,0.06)',
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: viewOnceNext ? '#000' : appTheme.textSub, fontSize: 11, fontWeight: '900' }}>
+                      1×
+                    </Text>
+                  </TouchableOpacity>
                   <ScalePressable
                     style={styles.composerIconBtn}
                     onPress={() => {
@@ -3618,7 +3996,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             <TouchableOpacity
               style={styles.lightboxClose}
               onPress={() => {
-                if (lightboxMsg?.selfDestructSec) {
+                if (lightboxMsg?.selfDestructSec || (lightboxMsg?.viewOnce && lightboxMsg?.uid !== me?.uid)) {
                   update(ref(rtdb, `messages/${chatId}/${lightboxMsg.id}`), {
                     destroyed: true,
                     photoUrl: null,
@@ -3635,6 +4013,12 @@ export default function ChatRoomScreen({ route, navigation }: any) {
               <View style={styles.destructBadge}>
                 <Text style={{ color: '#fb923c', fontWeight: '900', fontSize: 15 }}>
                   🔥 Исчезнет через {destructLeft}с
+                </Text>
+              </View>
+            ) : lightboxMsg?.viewOnce ? (
+              <View style={styles.destructBadge}>
+                <Text style={{ color: appTheme.accent, fontWeight: '900', fontSize: 14 }}>
+                  1️⃣ Одноразовое фото · исчезнет после закрытия
                 </Text>
               </View>
             ) : (

@@ -36,6 +36,22 @@ interface ChatListPaneProps {
   fullWidth?: boolean;
 }
 
+const EN_TO_RU_MAP: Record<string, string> = {
+  q: 'й', w: 'ц', e: 'у', r: 'к', t: 'е', y: 'н', u: 'г', i: 'ш', o: 'щ', p: 'з', '[': 'х', ']': 'ъ',
+  a: 'ф', s: 'ы', d: 'в', f: 'а', g: 'п', h: 'р', j: 'о', k: 'л', l: 'д', ';': 'ж', "'": 'э',
+  z: 'я', x: 'ч', c: 'с', v: 'м', b: 'и', n: 'т', m: 'ь', ',': 'б', '.': 'ю', '`': 'е',
+};
+const RU_TO_EN_MAP: Record<string, string> = Object.fromEntries(
+  Object.entries(EN_TO_RU_MAP).map(([k, v]) => [v, k])
+);
+
+function smartLayoutVariants(q: string): string[] {
+  const low = q.toLowerCase().replace(/ё/g, 'е');
+  const toRu = Array.from(low).map((ch) => EN_TO_RU_MAP[ch] || ch).join('');
+  const toEn = Array.from(low).map((ch) => RU_TO_EN_MAP[ch] || ch).join('');
+  return Array.from(new Set([low, toRu, toEn]));
+}
+
 export const ChatListPane: React.FC<ChatListPaneProps> = ({
   activeFolder,
   onSelectFolder,
@@ -70,6 +86,8 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
     toggleMarkUnread,
     toggleVaultChat,
     toggleChatInFolder,
+    isOnlineConnected,
+    unreadMentionsMap,
     showToast,
   } = useApp();
 
@@ -155,8 +173,10 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
 
       if (q) {
         const { title } = getChatDisplay(c);
-        const lm = String(c.lastMsg || '').toLowerCase();
-        if (!title.toLowerCase().includes(q) && !lm.includes(q)) return false;
+        const tLow = title.toLowerCase().replace(/ё/g, 'е');
+        const lm = String(c.lastMsg || '').toLowerCase().replace(/ё/g, 'е');
+        const variants = smartLayoutVariants(q);
+        if (!variants.some((v) => tLow.includes(v) || lm.includes(v))) return false;
       }
       return true;
     });
@@ -236,10 +256,12 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
             placeholder={activeFolder === 'archive' ? 'Поиск в архиве' : 'Поиск'}
             style={{ flex: 1, background: 'transparent', border: 'none', color: appTheme.text, fontSize: 13 }}
           />
-          {search && (
+          {search ? (
             <button type="button" onClick={() => setSearch('')} style={{ background: 'transparent', border: 'none', color: appTheme.textSub, cursor: 'pointer', display: 'flex' }}>
               <X size={13} />
             </button>
+          ) : (
+            <span style={{ fontSize: 10, color: appTheme.textSub, opacity: 0.65, fontWeight: 600 }}>Ctrl+K</span>
           )}
         </div>
         <button
@@ -252,6 +274,12 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
           <SquarePen size={17} />
         </button>
       </div>
+
+      {!isOnlineConnected && (
+        <div style={{ padding: '4px 12px', background: 'rgba(251, 191, 36, 0.14)', borderBottom: `1px solid ${appTheme.border}`, color: '#fbbf24', fontSize: 11.5, fontWeight: 600, textAlign: 'center' }}>
+          ⏳ Ожидание сети · офлайн-кэш активен
+        </div>
+      )}
 
       {/* Stories Strip (shows cleanly ONLY when stories exist) */}
       <StoriesBar
@@ -381,7 +409,22 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
                     {preview}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                    {isPinned && !unread && <Pin size={12} color={active ? '#fff' : appTheme.textSub} style={{ opacity: 0.75 }} />}
+                    {isPinned && !unread && !(unreadMentionsMap[c.id] > 0) && (
+                      <Pin size={12} color={active ? '#fff' : appTheme.textSub} style={{ opacity: 0.75 }} />
+                    )}
+                    {(unreadMentionsMap[c.id] || 0) > 0 && (
+                      <span
+                        title="Вас упомянули (@)"
+                        style={{
+                          minWidth: 19, height: 19, padding: '0 5px', borderRadius: 999,
+                          background: active ? '#fff' : appTheme.accent,
+                          color: '#0e1621', fontSize: 11, fontWeight: 800,
+                          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                        }}
+                      >
+                        @
+                      </span>
+                    )}
                     {unread > 0 && (
                       <span
                         style={{
